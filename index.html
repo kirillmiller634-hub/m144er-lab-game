@@ -1,0 +1,2096 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>M144ER LAB — прототип</title>
+<style>
+:root { color-scheme: dark; --btn: 64px; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+#wrap { position: fixed; inset: 0; background: #000; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; touch-action: none; }
+#padL, #padR { position: absolute; bottom: 12px; z-index: 2; opacity: 0.85; }
+#padL { left: 12px; }
+#padR { right: 12px; }
+.dp { display: grid; grid-template-columns: repeat(3, var(--btn)); grid-template-rows: repeat(2, var(--btn)); gap: 6px; }
+#wrap button { font: bold 22px sans-serif; width: var(--btn); height: var(--btn); background: rgba(10, 14, 6, 0.75); color: #b6ff3a; border: 2px solid #b6ff3a; border-radius: 12px; touch-action: none; -webkit-user-select: none; user-select: none; }
+#wrap button:active { background: #b6ff3a; color: #000; }
+#wrap button.e { width: calc(var(--btn) * 1.5); height: calc(var(--btn) * 1.5); border-radius: 50%; font: bold 24px Impact, sans-serif; letter-spacing: 1px; }
+#padR { display: flex; align-items: flex-end; }
+#padL span { display: block; }
+/* вертикальное положение: подсказка повернуть телефон (можно закрыть) */
+#rotate { display: none; position: fixed; inset: 0; z-index: 10; background: #000; color: #b6ff3a; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; font-family: Impact, "Arial Narrow", sans-serif; font-size: 24px; }
+#rotate .ico { width: 56px; height: 96px; border: 3px solid #b6ff3a; border-radius: 10px; box-shadow: 0 0 18px rgba(182, 255, 58, 0.5); animation: rot 2.4s ease-in-out infinite; }
+#rotate small { font-family: sans-serif; font-size: 14px; opacity: 0.7; }
+#rotate button { font: bold 16px sans-serif; width: auto; height: 44px; padding: 0 22px; margin-top: 8px; border-radius: 10px; }
+@keyframes rot { 0%, 30% { transform: rotate(0deg); } 60%, 100% { transform: rotate(90deg); } }
+@media (orientation: portrait) { #rotate:not(.off) { display: flex; } }
+</style>
+
+<!-- Telegram Mini App integration -->
+<script src="https://telegram.org/js/telegram-web-app.js?62"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.Telegram && window.Telegram.WebApp) {
+      const tg = window.Telegram.WebApp;
+      tg.ready();
+      tg.expand();
+      try { tg.setHeaderColor('bg_color'); tg.setBackgroundColor('bg_color'); } catch (e) {}
+      try { tg.disableVerticalSwipes(); } catch (e) {}
+    }
+  });
+</script>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c" width="960" height="540" tabindex="0"></canvas>
+<div id="padL" class="dp">
+  <span></span><button data-k="arrowup">▲</button><span></span>
+  <button data-k="arrowleft">◀</button><button data-k="arrowdown">▼</button><button data-k="arrowright">▶</button>
+</div>
+<div id="padR"><button class="e" data-k="e">E</button></div>
+<div id="rotate">
+  <div class="ico"></div>
+  <div>Поверните телефон горизонтально</div>
+  <small>так удобнее играть</small>
+  <button id="rotOff" class="nopad">Играть так</button>
+</div>
+</div>
+<script>
+const cv = document.getElementById('c');
+const g = cv.getContext('2d');
+const T = 60, COLS = 16, ROWS = 9, W = 960, H = 540, R = 10;
+const ACID = '#b6ff3a';
+const KEY = 'm144er_save';
+
+// ---------- уровни ----------
+// 0 — дорога, 1 — здание, B — банк, T — терминал систем
+const HAND = [
+  { name: 'Вход', goal: 'Заработай $3 000', start: { x: 390, y: 270 }, arts: [], cash: [],
+    map: ["1111111111111111", "10001000000BB001", "10001000000BB001", "1000000000000001",
+          "0000000000000000", "1100110110011011", "110011011T011011", "1000000000000001", "1111111111111111"],
+    ok: s => s.earned >= 3000, prog: s => '$' + s.earned.toLocaleString('ru-RU') + ' / 3 000' },
+  { name: 'Неон-Бэй', goal: 'Взлом терминала 2 раза', start: { x: 90, y: 270 }, arts: [], cash: [],
+    map: ["1111111111111111", "10010010000BB001", "10010010000BB001", "1001001000000001",
+          "0000000000000000", "1001111011110001", "1001001T00000001", "1000000000000001", "1111111111111111"],
+    ok: s => s.hacks >= 2, prog: s => s.hacks + ' / 2' },
+  { name: 'Палм-Флэтс', goal: 'Найди все 5 артефактов', start: { x: 150, y: 270 }, cash: [],
+    arts: [{x:30,y:270},{x:210,y:270},{x:450,y:270},{x:690,y:270},{x:930,y:270}],
+    map: ["1111111111111111", "100000000000BB01", "101101100110BB01", "1000000000000001",
+          "0000000000000000", "1011011011011011", "1000000000000001", "1000000T00000001", "1111111111111111"],
+    ok: s => s.arts.every(a => a.got), prog: s => s.arts.filter(a => a.got).length + ' / 5' },
+  { name: 'Индастриал', goal: 'Оторвись от полиции', start: { x: 30, y: 270 }, arts: [], cash: [],
+    map: ["1111111111111111", "100010001000BB01", "100010001000BB01", "1000000000000001",
+          "0000000000000000", "1111011111011111", "1000000T00000001", "1000000000000001", "1111111111111111"],
+    ok: s => s.escaped, prog: s => s.escaped ? 'готово' : (s.alert ? 'в тревоге' : 'тихо') },
+  { name: 'Вершина', goal: 'Ограбь банк 3 раза', start: { x: 30, y: 270 }, arts: [], cash: [],
+    map: ["1111111111111111", "100000000000BB01", "101110111011BB11", "1000000000000001",
+          "0000000000000000", "1011011011011011", "1000000000000001", "1000000T00000001", "1111111111111111"],
+    ok: s => s.robs >= 3, prog: s => s.robs + ' / 3' },
+  { name: 'Финал', goal: 'Заработай $10 000 и найди все артефакты', start: { x: 390, y: 270 }, cash: [],
+    arts: [{x:30,y:270},{x:270,y:270},{x:510,y:270},{x:750,y:270},{x:930,y:270}],
+    map: ["1111111111111111", "100000000000BB01", "101010101010BB01", "1000000000000001",
+          "0000000000000000", "1010110101101011", "1000000000000001", "1000000T00000001", "1111111111111111"],
+    ok: s => s.earned >= 10000 && s.arts.every(a => a.got),
+    prog: s => '$' + s.earned.toLocaleString('ru-RU') + ' / 10 000, артефакты ' + s.arts.filter(a => a.got).length + ' / 5' }
+];
+
+const DISTRICTS = ['Вокзал','Доки','Неон-Бэй','Палм-Флэтс','Гараж','Вышка','Лофты','Рынок','Ржавый порт','Стеклянный квартал',
+  'Катакомбы','Небоскрёбы','Заброшка','Эстакада','Шахта','Трущобы','Казино','Студия','Лаборатория','Развязка'];
+
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// процедурный уровень: типы миссий чередуются, цели растут с номером
+function genLevelOld(i) {
+  const R_ = rng(i * 7919 + 13);
+  const vcols = [2, 5, 8, 11, 14].filter(() => R_() < 0.45);
+  const rows = [];
+  for (let r = 0; r < ROWS; r++) {
+    const row = [];
+    for (let c = 0; c < COLS; c++) {
+      let ch = '1';
+      if (r === 4) ch = '0';
+      else if (r > 0 && r < ROWS - 1 && vcols.includes(c)) ch = '0';
+      row.push(ch);
+    }
+    rows.push(row);
+  }
+  // банк 2x2 в рядах 5–6, терминал в ряду 3 — оба рядом с главной дорогой
+  const bc = [];
+  for (let c = 1; c < COLS - 2; c++) if (!vcols.includes(c) && !vcols.includes(c + 1)) bc.push(c);
+  const bcol = bc.length ? bc[Math.floor(R_() * bc.length)] : 1;
+  rows[5][bcol] = rows[5][bcol + 1] = rows[6][bcol] = rows[6][bcol + 1] = 'B';
+  const tc = [];
+  for (let c = 1; c < COLS - 1; c++) if (!vcols.includes(c)) tc.push(c);
+  rows[3][tc[Math.floor(R_() * tc.length)]] = 'T';
+
+  const roads = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+    if (rows[r][c] === '0' && !(r === 4 && c === 0)) roads.push({ x: c * T + 30, y: r * T + 30 });
+  const pick = (n, minD) => {
+    const out = []; let tries = 0;
+    while (out.length < n && tries++ < 2000) {
+      const p = roads[Math.floor(R_() * roads.length)];
+      if (out.every(q => Math.hypot(q.x - p.x, q.y - p.y) >= minD)) out.push(p);
+    }
+    return out;
+  };
+
+  const fmt = n => n.toLocaleString('ru-RU');
+  const type = ['money', 'hack', 'arts', 'escape', 'robs', 'combo'][i % 6];
+  const spec = { name: DISTRICTS[i % DISTRICTS.length], goal: '', arts: [], need: 3, ok: () => false, prog: () => '' };
+  if (type === 'money') {
+    const t = 3000 + i * 400;
+    spec.goal = 'Заработай $' + fmt(t);
+    spec.ok = s => s.earned >= t;
+    spec.prog = s => '$' + fmt(s.earned) + ' / ' + fmt(t);
+  } else if (type === 'hack') {
+    const n = 2 + Math.floor(i / 15);
+    spec.goal = 'Взлом терминала ' + n + ' раз';
+    spec.ok = s => s.hacks >= n;
+    spec.prog = s => s.hacks + ' / ' + n;
+  } else if (type === 'arts') {
+    const n = Math.min(6, 3 + Math.floor(i / 30));
+    spec.arts = pick(n, 140).map(p => ({ x: p.x, y: p.y }));
+    spec.goal = 'Найди все ' + spec.arts.length + ' артефактов';
+    spec.ok = s => s.arts.every(a => a.got);
+    spec.prog = s => s.arts.filter(a => a.got).length + ' / ' + s.arts.length;
+  } else if (type === 'escape') {
+    spec.goal = 'Оторвись от полиции';
+    spec.ok = s => s.escaped;
+    spec.prog = s => s.escaped ? 'готово' : (s.alert ? 'в тревоге' : 'тихо');
+  } else if (type === 'robs') {
+    const n = 3 + Math.floor(i / 25);
+    spec.goal = 'Ограбь банк ' + n + ' раз';
+    spec.ok = s => s.robs >= n;
+    spec.prog = s => s.robs + ' / ' + n;
+  } else {
+    const t = 5000 + i * 500;
+    spec.arts = pick(4, 140).map(p => ({ x: p.x, y: p.y }));
+    spec.goal = 'Заработай $' + fmt(t) + ' и найди артефакты';
+    spec.ok = s => s.earned >= t && s.arts.every(a => a.got);
+    spec.prog = s => '$' + fmt(s.earned) + ' / ' + fmt(t) + ', арт. ' + s.arts.filter(a => a.got).length + ' / ' + s.arts.length;
+  }
+  spec.cash = pick(3, 200).map(p => ({ x: p.x, y: p.y }));
+  spec.start = { x: 30, y: 270 };
+  spec.map = rows.map(r => r.join(''));
+  return spec;
+}
+
+// ---------- разнообразные карты ----------
+const STYLE_COL = ['182,255,58', '0,255,208', '255,255,255', '182,255,58', '0,255,208', '255,255,255'];
+const STYLE_NAMES = ['Кольцевая', 'Магистраль', 'Близнецы', 'Лабиринт', 'Площадь', 'Перекрёсток'];
+function styleMap(style, R_) {
+  const m = [];
+  for (let r = 0; r < ROWS; r++) m.push(new Array(COLS).fill('1'));
+  const road = (r, c) => { if (r >= 0 && r < ROWS && c >= 0 && c < COLS) m[r][c] = '0'; };
+  const hrow = r => { for (let c = 0; c < COLS; c++) road(r, c); };
+  const vcol = c => { for (let r = 1; r < ROWS - 1; r++) road(r, c); };
+  for (let r = 1; r < ROWS - 1; r++) { road(r, 0); road(r, COLS - 1); } // общие улицы по краям
+  if (style === 0) { hrow(4); [2, 5, 8, 11, 14].forEach(c => { if (R_() < 0.45) vcol(c); }); }
+  else if (style === 1) { hrow(2); hrow(6); vcol(2); vcol(13); hrow(4); }
+  else if (style === 2) { hrow(2); hrow(6); [3, 6, 9, 12].forEach(c => { if (R_() < 0.5) vcol(c); }); }
+  else if (style === 3) { hrow(4); [1, 4, 7, 10, 13].forEach(c => vcol(c)); }
+  else if (style === 4) { for (let r = 2; r <= 6; r++) for (let c = 4; c <= 11; c++) road(r, c); hrow(4); }
+  else { hrow(4); vcol(7); vcol(8); hrow(1); hrow(7); }
+  return m;
+}
+function placeBankTerm(m, R_) {
+  const roads = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+    if (m[r][c] === '0') roads.push({ x: c * T + 30, y: r * T + 30 });
+  const near = (x, y, d) => roads.some(p => Math.hypot(p.x - x, p.y - y) <= d);
+  const banks = [];
+  for (let r = 1; r < ROWS - 2; r++) for (let c = 1; c < COLS - 2; c++) {
+    if (m[r][c] === '1' && m[r][c + 1] === '1' && m[r + 1][c] === '1' && m[r + 1][c + 1] === '1' && near((c + 1) * T, (r + 1) * T, 100))
+      banks.push({ r, c });
+  }
+  const b = banks.length ? banks[Math.floor(R_() * banks.length)] : { r: 5, c: 2 };
+  m[b.r][b.c] = m[b.r][b.c + 1] = m[b.r + 1][b.c] = m[b.r + 1][b.c + 1] = 'B';
+  const terms = [];
+  for (let r = 1; r < ROWS - 1; r++) for (let c = 1; c < COLS - 1; c++)
+    if (m[r][c] === '1' && near(c * T + 30, r * T + 30, 70)) terms.push({ r, c });
+  if (terms.length) { const t = terms[Math.floor(R_() * terms.length)]; m[t.r][t.c] = 'T'; }
+}
+function genLevel(i) {
+  const spec = genLevelOld(i);
+  const R_ = rng(i * 31337 + 5);
+  const style = (i + Math.floor(i / 6)) % 6;
+  const m = styleMap(style, R_);
+  placeBankTerm(m, R_);
+  const roads = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+    if (m[r][c] === '0' && !(r === 4 && c === 0)) roads.push({ x: c * T + 30, y: r * T + 30 });
+  const pick = (n, minD) => {
+    const out = []; let tries = 0;
+    while (out.length < n && tries++ < 2000) {
+      const p = roads[Math.floor(R_() * roads.length)];
+      if (out.every(q => Math.hypot(q.x - p.x, q.y - p.y) >= minD)) out.push(p);
+    }
+    return out;
+  };
+  spec.arts = pick(spec.arts.length, 140).map(p => ({ x: p.x, y: p.y }));
+  spec.cash = pick(spec.cash.length, 200).map(p => ({ x: p.x, y: p.y }));
+  spec.map = m.map(r => r.join(''));
+  spec.style = style;
+  spec.name = STYLE_NAMES[style] + ' · ' + spec.name;
+  return spec;
+}
+
+const LEVELS = HAND.concat(Array.from({ length: 94 }, (_, k) => genLevel(k + 6)));
+const DIFF = [{ spd: 0.85, dec: 9 }, { spd: 1, dec: 6 }, { spd: 1.2, dec: 4.5 }];
+const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+const SYM = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+const ARROW_NAME = { arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight' };
+
+const RAIN = Array.from({ length: 70 }, () => ({ x: Math.random() * W, y: Math.random() * H, v: 260 + Math.random() * 200 }));
+const SKY = (() => { const r = rng(42); return Array.from({ length: 22 }, () => ({ x: r() * W, w: 40 + r() * 80, h: 120 + r() * 300 })); })();
+
+// коллекция зайцев: один секретный заяц на уровень
+const HARE_TYPES = [
+  { id: 'classic', name: 'Классик', rarity: 'Обычный', col: '#b6ff3a' },
+  { id: 'chrome', name: 'Хром', rarity: 'Редкий', col: '#cfd8dc' },
+  { id: 'neon', name: 'Неон', rarity: 'Редкий', col: '#00ffd0' },
+  { id: 'gold', name: 'Золото', rarity: 'Эпический', col: '#ffd54a' },
+  { id: 'ghost', name: 'Призрак', rarity: 'Легендарный', col: '#ffffff' }
+];
+const SET_REWARD = 25000;
+const STORY_INTRO = [
+  { who: 'Профессор', text: 'Ты всё-таки пришёл. Лаборатория M144ER когда-то делала умные системы. Потом её закрыли.' },
+  { who: 'Нора', text: 'Он говорит загадками. Просто возьми кредит у Вершины и не светись.' },
+  { who: 'Профессор', text: 'Этот город знает тебя по маске. Носи её с умом. Артефакты поведут к правде.' },
+  { who: 'Заяц', text: 'Понял. Начинаем.' }
+];
+const HAND_BRIEF = [
+  [{ who: 'Профессор', text: 'Первое дело — банк в Вершине. Тихо. Деньги нам нужны, а не шум.' }, { who: 'Нора', text: 'Полиция не спит. Держись дорог и не тяни с уходом.' }],
+  [{ who: 'Нора', text: 'Терминал в Неон-Бэе держит данные. Два взлома — и дверь откроется.' }],
+  [{ who: 'Профессор', text: 'Артефакты разбросаны по Палм-Флэтс. Каждый — кусок правды о лаборатории.' }],
+  [{ who: 'Нора', text: 'Индастриал. Копы уже здесь. Оторвись от них — и они потеряют след.' }],
+  [{ who: 'Профессор', text: 'Вершина ждёт. Три ограбления — и на нас обратят внимание. Это нам и нужно.' }],
+  [{ who: 'Нора', text: 'Финал. Деньги и артефакты — всё, что нужно, чтобы понять, кто стоит за маской.' }]
+];
+const BRIEF_POOL = [
+  'Очередной банк, очередной сектор. Не делай лишних движений.',
+  'Патруль сменился. У тебя примерно минута, пока они не вернутся.',
+  'Здесь кто-то прячет данные. Если найдёшь терминал — не торопись.',
+  'Секретный заяц где-то рядом. Смотри, где мигает свет.',
+  'Район тихий, но это ненадолго. Держи руку на сигнализации.',
+  'Говорят, на этой улице кто-то видел M144ER. Проверь.',
+  'Нора проверила камеры: записи без белых пятен почти не осталось.',
+  'Профессор прислал карту. Она неполная, но тебе хватит.',
+  'Не рискуй напрасно. Полиция сейчас злее обычного.',
+  'Кредиты падают. Нужно собрать больше, чем в прошлый раз.',
+  'Этот квартал давно никто не контролировал. Тем лучше.',
+  'Ты становишься заметным. Это хорошо для слухов и плохо для тишины.'
+];
+function hareTypeOf(i) {
+  if (i % 37 === 0) return 'ghost';
+  if (i % 13 === 0) return 'gold';
+  if (i % 5 === 0) return 'neon';
+  if (i % 3 === 0) return 'chrome';
+  return 'classic';
+}
+function hareSpot(li) {
+  const R_ = rng(li * 104729 + 7);
+  const map = LEVELS[li].map, roads = [];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (map[r][c] !== '0') continue;
+    const x = c * T + 30, y = r * T + 30;
+    if (dist(x, y, LEVELS[li].start.x, LEVELS[li].start.y) > 180) roads.push({ x, y });
+  }
+  return roads.length ? roads[Math.floor(R_() * roads.length)] : { x: 450, y: 270 };
+}
+function briefFor(i) {
+  if (i < HAND_BRIEF.length) return HAND_BRIEF[i];
+  return [
+    { who: i % 2 ? 'Нора' : 'Профессор', text: BRIEF_POOL[i % BRIEF_POOL.length] },
+    { who: 'Заяц', text: 'Цель: ' + LEVELS[i].goal + '.' }
+  ];
+}
+
+// ---------- сохранение и настройки ----------
+const DATA = { settings: { music: 6, sfx: 7, shake: true, rain: true, diff: 1 }, save: null, seen: {}, collect: [], hareLevels: {}, setReward: false, dashBest: 0, race: { best: 0, owned: ['m144'], selected: 'm144' } };
+try {
+  const raw = localStorage.getItem(KEY);
+  if (raw) {
+    const d = JSON.parse(raw);
+    DATA.save = d.save || null;
+    Object.assign(DATA.settings, d.settings || {});
+    DATA.seen = d.seen || {};
+    DATA.collect = d.collect || [];
+    DATA.hareLevels = d.hareLevels || {};
+    DATA.setReward = !!d.setReward;
+    DATA.dashBest = d.dashBest || 0;
+    DATA.race = Object.assign({ best: 0, owned: ['m144'], selected: 'm144' }, d.race || {});
+  }
+} catch (e) {}
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(DATA)); } catch (e) {} }
+
+// ---------- состояние ----------
+const st = {
+  x: 0, y: 0, face: 1, moving: false, walk: 0,
+  money: 0, alert: false, cops: [], seenT: 0, wasAlert: false, lostT: 0,
+  arts: [], cash: [], grid: [], bank: null, term: null,
+  bankCd: 0, termCd: 0, hack: null, flash: 0, shake: 0,
+  msg: '', msgT: 0, won: false, transition: 0, li: 0, maxLevel: 1,
+  earned: 0, robs: 0, hacks: 0, maxStars: 0, escaped: false,
+  parts: [], pops: [], busted: false, hare: null, bcol: '182,255,58'
+};
+const UI = { scene: 'menu', sel: 0, cur: 0, rects: [] };
+const keys = {};
+
+function say(t) { st.msg = t; st.msgT = 2.8; }
+function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+// ---------- звук ----------
+let AC = null, MUS = null, SFX = null, NOISE = null, musicOn = false, musicStep = 0;
+const BASS = [55, 0, 55, 0, 73, 0, 65, 0, 49, 0, 55, 0, 82, 0, 73, 0];
+function applyAudio() {
+  if (MUS) { MUS.gain.value = DATA.settings.music / 10 * 0.35; SFX.gain.value = DATA.settings.sfx / 10 * 0.8; }
+}
+function ensureAC() {
+  if (AC) return;
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    MUS = AC.createGain(); MUS.connect(AC.destination);
+    SFX = AC.createGain(); SFX.connect(AC.destination);
+    applyAudio();
+  } catch (e) {}
+}
+function beep(f0, f1, dur, type = 'square', vol = 0.04) {
+  ensureAC();
+  if (!AC) return;
+  try {
+    const o = AC.createOscillator(), gn = AC.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, AC.currentTime);
+    o.frequency.exponentialRampToValueAtTime(f1, AC.currentTime + dur);
+    gn.gain.setValueAtTime(vol, AC.currentTime);
+    gn.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + dur);
+    o.connect(gn).connect(SFX);
+    o.start(); o.stop(AC.currentTime + dur);
+  } catch (e) {}
+}
+function noiseBuf() {
+  if (!NOISE) {
+    NOISE = AC.createBuffer(1, Math.floor(AC.sampleRate * 0.1), AC.sampleRate);
+    const d = NOISE.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return NOISE;
+}
+function musicTick() {
+  if (!AC || !MUS) return;
+  const now = AC.currentTime, f = BASS[musicStep % 16];
+  if (f) { // бас
+    const o = AC.createOscillator(), lp = AC.createBiquadFilter(), gn = AC.createGain();
+    o.type = 'sawtooth'; o.frequency.value = f;
+    lp.type = 'lowpass'; lp.frequency.value = 360;
+    gn.gain.setValueAtTime(0.5, now); gn.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    o.connect(lp); lp.connect(gn); gn.connect(MUS);
+    o.start(now); o.stop(now + 0.25);
+  }
+  if (musicStep % 2 === 1) { // хай-хэт
+    const src = AC.createBufferSource(); src.buffer = noiseBuf();
+    const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 7000;
+    const gn = AC.createGain();
+    gn.gain.setValueAtTime(0.12, now); gn.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    src.connect(hp); hp.connect(gn); gn.connect(MUS);
+    src.start(now); src.stop(now + 0.06);
+  }
+  if (musicStep % 16 === 0) { // пэд
+    [110, 164.8].forEach(fr => {
+      const o = AC.createOscillator(), gn = AC.createGain();
+      o.type = 'sine'; o.frequency.value = fr;
+      gn.gain.setValueAtTime(0.08, now); gn.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+      o.connect(gn); gn.connect(MUS); o.start(now); o.stop(now + 1.0);
+    });
+  }
+  musicStep++;
+}
+function startMusic() {
+  if (musicOn) return;
+  ensureAC();
+  if (!AC) return;
+  if (AC.state === 'suspended') AC.resume();
+  musicOn = true;
+  setInterval(musicTick, 250);
+}
+
+// ---------- частицы и подписи ----------
+function burst(x, y, n, col, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = Math.random() * spd;
+    st.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, col });
+  }
+}
+function popup(x, y, text, col) { st.pops.push({ x, y, text, col, life: 1.4 }); }
+
+function center(map, ch) {
+  let r0 = 1e9, r1 = -1, c0 = 1e9, c1 = -1;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (map[r][c] === ch) {
+      r0 = Math.min(r0, r); r1 = Math.max(r1, r);
+      c0 = Math.min(c0, c); c1 = Math.max(c1, c);
+    }
+  }
+  if (r1 < 0) return null;
+  return { x: (c0 + c1 + 1) * T / 2, y: (r0 + r1 + 1) * T / 2 };
+}
+
+function loadLevel(i) {
+  const d = LEVELS[i];
+  st.li = i;
+  st.grid = d.map.map(r => r.split ? r.split('') : r);
+  st.bank = center(d.map, 'B');
+  st.term = center(d.map, 'T');
+  st.x = d.start.x; st.y = d.start.y;
+  st.cops = []; st.alert = false; st.seenT = 0; st.wasAlert = false; st.lostT = 0;
+  st.bankCd = 0; st.termCd = 0; st.hack = null;
+  st.earned = 0; st.robs = 0; st.hacks = 0; st.maxStars = 0; st.escaped = false;
+  st.arts = d.arts.map(a => ({ ...a, got: false }));
+  st.cash = (d.cash || []).map(c => ({ ...c, got: false }));
+  st.transition = 0; st.busted = false;
+  st.bcol = STYLE_COL[d.style || 0];
+  st.hare = DATA.hareLevels[i] ? null : Object.assign(hareSpot(i), { type: hareTypeOf(i) });
+  st.parts = []; st.pops = [];
+  say('Уровень ' + (i + 1) + ': ' + d.name + '. Цель: ' + d.goal);
+  st.msgT = 4;
+}
+
+function tileAt(c, r) {
+  if (r < 0 || c < 0 || r >= ROWS || c >= COLS) return '1';
+  return st.grid[r][c];
+}
+function walkable(x, y) {
+  for (const [ox, oy] of [[-R,-R],[R,-R],[-R,R],[R,R]]) {
+    if (tileAt(Math.floor((x+ox)/T), Math.floor((y+oy)/T)) !== '0') return false;
+  }
+  return true;
+}
+
+// ---------- сцены ----------
+function persistProgress() {
+  DATA.save = { level: st.li, money: st.money, maxLevel: st.maxLevel };
+  persist();
+}
+function startGame(li, money) {
+  st.maxLevel = DATA.save ? DATA.save.maxLevel : 1;
+  st.money = money;
+  st.won = false;
+  for (const k in keys) keys[k] = false;
+  const go = () => { UI.scene = 'game'; loadLevel(li); persistProgress(); };
+  if (!DATA.seen[li]) { DATA.seen[li] = true; persist(); showBrief(briefFor(li), go); }
+  else go();
+}
+function newGame() {
+  DATA.save = { level: 0, money: 0, maxLevel: 1 };
+  DATA.seen = {}; DATA.hareLevels = {};
+  persist();
+  showBrief(STORY_INTRO, () => startGame(0, 0));
+}
+function continueGame() {
+  if (DATA.save) startGame(DATA.save.level, DATA.save.money);
+}
+function pickLevel(i) {
+  if (DATA.save && i < DATA.save.maxLevel) startGame(i, DATA.save.money);
+}
+function toMenu() {
+  if (st.won) DATA.save = { level: LEVELS.length - 1, money: st.money, maxLevel: LEVELS.length };
+  else if (UI.scene === 'game') persistProgress();
+  persist();
+  UI.scene = 'menu'; UI.sel = 0; st.hack = null; st.transition = 0; st.won = false;
+}
+function resetProgress() {
+  DATA.save = null; DATA.seen = {}; DATA.hareLevels = {}; DATA.collect = []; DATA.setReward = false;
+  persist();
+  UI.scene = 'menu'; UI.sel = 0;
+}
+
+function menuItems() {
+  const save = DATA.save;
+  return [
+    { label: 'Новая игра', act: newGame },
+    { label: 'Продолжить', on: !!save, act: continueGame },
+    { label: 'Выбор уровня', on: !!save && save.maxLevel > 0, act: () => { UI.scene = 'levels'; UI.cur = save ? save.level : 0; } },
+    { label: 'Коллекция', act: () => { UI.scene = 'collection'; } },
+    { label: 'Мини-игры', act: () => { UI.scene = 'arcade'; UI.sel = 0; } },
+    { label: 'Настройки', act: () => { UI.scene = 'settings'; UI.sel = 0; } }
+  ];
+}
+function settingsItems() {
+  const S = DATA.settings;
+  return [
+    { label: 'Музыка', kind: 'slider', get: () => S.music, set: v => { S.music = clamp(v, 0, 10); applyAudio(); persist(); } },
+    { label: 'Эффекты', kind: 'slider', get: () => S.sfx, set: v => { S.sfx = clamp(v, 0, 10); applyAudio(); persist(); } },
+    { label: 'Тряска экрана', kind: 'toggle', get: () => S.shake, set: v => { S.shake = v; persist(); } },
+    { label: 'Дождь', kind: 'toggle', get: () => S.rain, set: v => { S.rain = v; persist(); } },
+    { label: 'Полиция', kind: 'choice', opts: ['Легко', 'Обычно', 'Сложно'], get: () => S.diff, set: v => { S.diff = v; persist(); } },
+    { label: 'Сбросить прогресс', kind: 'btn', act: resetProgress },
+    { label: 'Назад', kind: 'btn', act: () => { UI.scene = 'menu'; UI.sel = 0; } }
+  ];
+}
+function arcadeItems() {
+  return [
+    { label: 'RABBIT DASH', act: () => { UI.scene = 'dashmenu'; UI.sel = 0; } },
+    { label: 'M144 STREET RACE', act: () => { UI.scene = 'racemenu'; UI.sel = 0; } },
+    { label: 'Назад', act: () => { UI.scene = 'menu'; UI.sel = 0; } }
+  ];
+}
+function dashMenuItems() {
+  return [
+    { label: 'Играть', act: () => dashStart() },
+    { label: 'Рекорд', act: () => { UI.scene = 'dashrec'; } },
+    { label: 'Назад', act: () => { UI.scene = 'arcade'; UI.sel = 0; } }
+  ];
+}
+function curItems() {
+  if (UI.scene === 'settings') return settingsItems();
+  if (UI.scene === 'arcade') return arcadeItems();
+  if (UI.scene === 'dashmenu') return dashMenuItems();
+  if (UI.scene === 'racemenu') return raceMenuItems();
+  if (UI.scene === 'racecars') return raceCarItems();
+  return menuItems();
+}
+function moveSel(items, dir) {
+  const n = items.length;
+  let i = UI.sel;
+  for (let s = 0; s < n; s++) {
+    i = (i + dir + n) % n;
+    if (items[i].on !== false) { UI.sel = i; return; }
+  }
+}
+function adjust(it, dir) {
+  if (it.kind === 'slider') it.set(it.get() + dir);
+  else if (it.kind === 'toggle') it.set(!it.get());
+  else if (it.kind === 'choice') { const n = it.opts.length; it.set((it.get() + dir + n) % n); }
+}
+function activate(it, dir) {
+  if (!it || it.on === false) return;
+  if (it.kind && it.kind !== 'btn') adjust(it, dir);
+  else it.act();
+}
+function menuKey(k) {
+  if (UI.scene === 'dash' || UI.scene === 'race' || UI.scene === 'game') return;
+  if (UI.scene === 'brief') {
+    if (k === 'enter' || k === 'e' || k === ' ') advanceBrief();
+    else if (k === 'escape') skipBrief();
+    return;
+  }
+  if (k === 'escape') {
+    const BACK = { arcade: 'menu', dashmenu: 'arcade', dashrec: 'dashmenu', racemenu: 'arcade', racecars: 'racemenu', racerec: 'racemenu', settings: 'menu', levels: 'menu', collection: 'menu' };
+    if (BACK[UI.scene]) { UI.scene = BACK[UI.scene]; UI.sel = 0; }
+    return;
+  }
+  if (UI.scene === 'levels') {
+    const moves = { arrowleft: -1, arrowright: 1, arrowup: -10, arrowdown: 10 };
+    if (moves[k] !== undefined) UI.cur = clamp(UI.cur + moves[k], 0, LEVELS.length - 1);
+    else if (k === 'enter' || k === 'e' || k === ' ') pickLevel(UI.cur);
+    return;
+  }
+  if (UI.scene === 'dashrec') { if (k === 'enter' || k === 'e' || k === ' ') { UI.scene = 'dashmenu'; UI.sel = 0; } return; }
+  const items = curItems();
+  if (k === 'arrowup') moveSel(items, -1);
+  else if (k === 'arrowdown') moveSel(items, 1);
+  else if (k === 'arrowleft') { const it = items[UI.sel]; if (it && it.kind && it.kind !== 'btn') adjust(it, -1); }
+  else if (k === 'arrowright') { const it = items[UI.sel]; if (it && it.kind && it.kind !== 'btn') adjust(it, 1); }
+  else if (k === 'enter' || k === 'e' || k === ' ') activate(items[UI.sel], 1);
+}
+
+// ---------- ввод ----------
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+  startMusic();
+  if (UI.scene === 'race') { if (!e.repeat) { keys[k] = true; raceKeyDown(k); } return; }
+  if (UI.scene === 'dash') { if (!e.repeat) { keys[k] = true; dashKeyDown(e, k); } return; }
+  if (UI.scene !== 'game') { if (!e.repeat) menuKey(k); return; }
+  if (e.repeat) return;
+  keys[k] = true;
+  if (k === 'escape') { toMenu(); return; }
+  if (st.won) { if (k === 'enter' || k === 'e') toMenu(); return; }
+  if (st.hack) { hackKey(e.key); return; }
+  if (k === 'e') interact();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+function pressBtn(k) {
+  if (UI.scene === 'race') {
+    if (RACE.state === 'play') {
+      if (k === 'arrowleft') raceSteer(-1);
+      else if (k === 'arrowright') raceSteer(1);
+      else if (k === 'e' || k === 'arrowup') keys[k] = true;
+    } else raceKeyDown(k === 'e' ? 'enter' : k);
+    return;
+  }
+  if (UI.scene === 'dash') {
+    if (DASH.state === 'play') { keys[k] = true; if (k === 'arrowup' || k === 'e') dashPress(); }
+    else dashKeyDown({}, k === 'e' ? 'enter' : k);
+    return;
+  }
+  if (UI.scene !== 'game') { menuKey(k === 'e' ? 'enter' : k); return; }
+  if (st.won) { toMenu(); return; }
+  if (k === 'e') { if (!st.hack) interact(); return; }
+  if (st.hack) { if (ARROW_NAME[k]) hackKey(ARROW_NAME[k]); return; }
+  keys[k] = true;
+}
+function releaseBtn(k) { keys[k] = false; }
+document.querySelectorAll('#padL button, #padR button').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { e.preventDefault(); pressBtn(k); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => releaseBtn(k)));
+});
+cv.addEventListener('pointerdown', e => {
+  startMusic();
+  if (UI.scene === 'brief') { advanceBrief(); return; }
+  if (UI.scene === 'game') return;
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+  if (UI.scene === 'dash' && dashPointer(x, y)) return;
+  if (UI.scene === 'race' && racePointer(x, y)) return;
+  for (const b of UI.rects) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.fn(); return; }
+});
+
+// ---------- геймплей ----------
+function interact() {
+  if (st.won || st.transition > 0) return;
+  const b = st.bank, t = st.term;
+  if (b && dist(st.x, st.y, b.x, b.y) < 110) {
+    if (st.bankCd > 0) return say('Банк ещё на ушах. Жди ' + Math.ceil(st.bankCd) + ' с.');
+    const gain = Math.round(2000 * (st.li < 15 ? 1.6 : 1));
+    st.money += gain; st.earned += gain; st.robs++;
+    st.alert = true;
+    st.bankCd = st.li < 15 ? 8 : 20; st.flash = 0.3; st.shake = 0.5;
+    burst(b.x, b.y, 40, ACID, 260, 0.9);
+    popup(st.x, st.y - 40, '+$' + gain, ACID);
+    beep(600, 1400, 0.3);
+    return say('Ограбление! +$' + gain + '. Полиция в тревоге.');
+  }
+  if (t && dist(st.x, st.y, t.x, t.y) < 80) {
+    if (st.termCd > 0) return say('Терминал перезагружается: ' + Math.ceil(st.termCd) + ' с.');
+    return openHack();
+  }
+  say('Рядом пусто. Банк и терминал — на карте.');
+}
+
+function openHack() {
+  st.hack = { seq: Array.from({ length: 4 }, () => ARROWS[Math.floor(Math.random() * 4)]), i: 0, wrong: 0 };
+  beep(500, 900, 0.15, 'sine');
+}
+function hackKey(k) {
+  if (!ARROWS.includes(k)) return;
+  const h = st.hack;
+  if (k === h.seq[h.i]) {
+    beep(700 + h.i * 150, 900 + h.i * 150, 0.08, 'sine');
+    h.i++;
+    if (h.i === 4) {
+      st.hack = null;
+      st.termCd = st.li < 15 ? 15 : 40;
+      st.hacks++;
+      st.alert = false; st.cops = [];
+      st.money += 500; st.earned += 500;
+      burst(st.term ? st.term.x : st.x, st.term ? st.term.y : st.y, 30, ACID, 200, 0.7);
+      popup(st.x, st.y - 40, '+$500', ACID);
+      beep(900, 1800, 0.25, 'sine');
+      say('Взлом успешен: тревога снята, +$500.');
+    }
+  } else {
+    h.wrong = 0.4;
+    st.alert = true;
+    h.i = 0;
+    st.shake = 0.3;
+    beep(200, 120, 0.3, 'sawtooth');
+    say('Сбой! Тревога. Введи последовательность заново.');
+  }
+}
+
+function update(dt) {
+  st.msgT = Math.max(0, st.msgT - dt);
+  st.flash = Math.max(0, st.flash - dt);
+  st.shake = Math.max(0, st.shake - dt * 2);
+  st.bankCd = Math.max(0, st.bankCd - dt);
+  st.termCd = Math.max(0, st.termCd - dt);
+
+  for (const p of st.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; p.life -= dt; }
+  st.parts = st.parts.filter(p => p.life > 0);
+  for (const p of st.pops) p.life -= dt;
+  st.pops = st.pops.filter(p => p.life > 0);
+
+  if (st.won) return;
+
+  if (st.transition > 0) {
+    st.transition -= dt;
+    if (st.transition <= 0) {
+      if (st.li + 1 < LEVELS.length) {
+        loadLevel(st.li + 1);
+        st.maxLevel = Math.max(st.maxLevel, st.li + 1);
+        persistProgress();
+      } else {
+        st.won = true; st.maxLevel = LEVELS.length;
+        say('Все уровни пройдены.');
+        beep(400, 1600, 0.8, 'triangle');
+        persistProgress();
+      }
+    }
+    return;
+  }
+  if (st.hack) { if (st.hack.wrong > 0) st.hack.wrong -= dt; st.moving = false; return; }
+
+  // движение, спринт на Shift
+  let dx = ((keys.arrowright || keys.d) ? 1 : 0) - ((keys.arrowleft || keys.a) ? 1 : 0);
+  let dy = ((keys.arrowdown || keys.s) ? 1 : 0) - ((keys.arrowup || keys.w) ? 1 : 0);
+  if (dx && dy) { dx *= 0.707; dy *= 0.707; }
+  st.moving = !!(dx || dy);
+  if (dx) st.face = dx > 0 ? 1 : -1;
+  if (st.moving) st.walk += dt * 14;
+  const sprint = keys.shift ? 1.5 : 1;
+  const sp = 170 * sprint * dt;
+  if (walkable(st.x + dx * sp, st.y)) st.x += dx * sp;
+  if (walkable(st.x, st.y + dy * sp)) st.y += dy * sp;
+  if (st.moving && Math.random() < 0.5) {
+    st.parts.push({ x: st.x + (Math.random() - 0.5) * 8, y: st.y + 12, vx: (Math.random() - 0.5) * 20, vy: -10 - Math.random() * 10, life: 0.4, max: 0.4, col: 'rgba(182,255,58,0.35)' });
+  }
+
+  for (const a of st.arts) {
+    if (!a.got && dist(st.x, st.y, a.x, a.y) < 26) {
+      a.got = true;
+      burst(a.x, a.y, 18, ACID, 120, 0.6);
+      popup(a.x, a.y - 20, '+артефакт', ACID);
+      beep(1200, 1600, 0.15, 'sine');
+      say('Артефакт найден (' + st.arts.filter(q => q.got).length + '/' + st.arts.length + ').');
+    }
+  }
+  if (st.hare && dist(st.x, st.y, st.hare.x, st.hare.y) < 26) {
+    const h = st.hare; st.hare = null;
+    DATA.hareLevels[st.li] = true;
+    const ht = HARE_TYPES.find(x => x.id === h.type);
+    const isNew = !DATA.collect.includes(h.type);
+    if (isNew) DATA.collect.push(h.type);
+    st.money += 500; st.earned += 500;
+    burst(h.x, h.y, 30, ht.col, 200, 0.8);
+    popup(h.x, h.y - 30, 'Заяц: ' + ht.name + (isNew ? ' (новый!)' : ' (дубль)'), ht.col);
+    beep(1000, 1600, 0.25, 'sine');
+    if (!DATA.setReward && HARE_TYPES.every(x => DATA.collect.includes(x.id))) {
+      DATA.setReward = true; st.money += SET_REWARD; st.earned += SET_REWARD;
+      popup(st.x, st.y - 70, 'Полный набор! +$' + SET_REWARD, ACID);
+      say('Полный набор зайцев собран!');
+    }
+    persist();
+  }
+  for (const c of st.cash) {
+    if (!c.got && dist(st.x, st.y, c.x, c.y) < 24) {
+      c.got = true; st.money += 300; st.earned += 300;
+      popup(c.x, c.y - 10, '+$300', ACID);
+      beep(900, 1100, 0.1, 'sine');
+    }
+  }
+
+  if (LEVELS[st.li].ok(st)) {
+    if (!st.busted) { st.money += 1000; st.earned += 1000; popup(st.x, st.y - 50, 'Чистая работа +$1000', ACID); }
+    st.transition = 3;
+    burst(st.x, st.y, 60, ACID, 240, 1.0);
+    burst(st.x, st.y, 30, '#ffffff', 180, 0.8);
+    beep(500, 1000, 0.5, 'triangle');
+    say('Уровень пройден: ' + LEVELS[st.li].name + '!');
+    st.msgT = 3;
+    return;
+  }
+
+  const early = st.li < 15;
+  const D = DIFF[DATA.settings.diff] || DIFF[1];
+  const want = st.alert ? (st.li >= 50 ? 3 : 2) : 0;
+  while (st.cops.length < want) {
+    const edge = Math.random() < 0.5;
+    st.cops.push({ x: edge ? -20 : W + 20, y: Math.random() * H });
+  }
+  while (st.cops.length > want) st.cops.pop();
+  if (st.alert) {
+    st.wasAlert = true;
+    const seen = st.cops.some(c => dist(c.x, c.y, st.x, st.y) < (early ? 200 : 300));
+    if (seen) st.lostT = 0;
+    else {
+      st.lostT += dt;
+      if (st.lostT > D.dec * (early ? 0.45 : 1)) {
+        st.alert = false; st.cops = []; st.lostT = 0;
+        if (st.wasAlert) { st.escaped = true; say('Ты оторвался от полиции!'); }
+        st.wasAlert = false;
+      }
+    }
+  }
+  const speed = 90 * D.spd * (early ? 0.55 : 1);
+  for (const c of st.cops) {
+    const a = Math.atan2(st.y - c.y, st.x - c.x);
+    c.x += Math.cos(a) * speed * dt;
+    c.y += Math.sin(a) * speed * dt;
+    if (dist(c.x, c.y, st.x, st.y) < 16) {
+      st.money = Math.floor(st.money / 2);
+      st.alert = false; st.cops = []; st.seenT = 0; st.wasAlert = false;
+      st.shake = 1; st.busted = true;
+      burst(st.x, st.y, 40, '#ff3344', 260, 0.9);
+      beep(400, 80, 0.6, 'sawtooth');
+      st.x = LEVELS[st.li].start.x; st.y = LEVELS[st.li].start.y;
+      persistProgress();
+      return say('Задержан! Половина денег изъята.');
+    }
+  }
+}
+
+// ---------- отрисовка мира ----------
+function drawTiles(t) {
+  // асфальт
+  g.fillStyle = '#080a06'; g.fillRect(0, 0, W, H);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const ch = st.grid[r][c], x = c * T, y = r * T, inset = 6, bw = T - inset * 2;
+    if (ch === '1') {
+      // здание — блок внутри клетки, между блоками видна дорога
+      g.fillStyle = '#14180f'; g.fillRect(x + inset, y + inset, bw, bw);
+      g.strokeStyle = 'rgba(' + st.bcol + ',0.25)'; g.strokeRect(x + inset + 0.5, y + inset + 0.5, bw - 1, bw - 1);
+    } else if (ch === 'B') {
+      g.fillStyle = '#101a08'; g.fillRect(x + inset, y + inset, bw, bw);
+      const p = 10 + 6 * Math.sin(t * 2.5);
+      g.strokeStyle = ACID; g.lineWidth = 2; g.shadowBlur = p; g.shadowColor = ACID;
+      g.strokeRect(x + inset, y + inset, bw, bw); g.shadowBlur = 0; g.lineWidth = 1;
+    } else if (ch === 'T') {
+      g.fillStyle = '#0a1409'; g.fillRect(x + inset, y + inset, bw, bw);
+      g.fillStyle = 'rgba(182,255,58,' + (0.5 + 0.3 * Math.sin(t * 4)) + ')';
+      g.fillRect(x + 16, y + 18, 28, 20);
+      g.fillStyle = '#050505'; g.fillRect(x + 19, y + 21, 22, 14);
+    }
+  }
+  if (st.bank) {
+    g.fillStyle = ACID; g.font = 'bold 13px Impact, "Arial Narrow", sans-serif';
+    g.shadowBlur = 8; g.shadowColor = ACID; g.textAlign = 'center';
+    g.fillText('BANK', st.bank.x, st.bank.y + 5);
+    g.shadowBlur = 0; g.textAlign = 'left';
+  }
+}
+
+function drawArts(t) {
+  for (const a of st.arts) {
+    if (a.got) continue;
+    const p = 0.6 + 0.4 * Math.sin(t * 3 + a.x);
+    g.shadowBlur = 16 * p; g.shadowColor = ACID;
+    g.fillStyle = ACID;
+    g.beginPath(); g.arc(a.x, a.y, 7, 0, Math.PI * 2); g.fill();
+    g.fillRect(a.x - 6, a.y - 16, 3, 9); g.fillRect(a.x + 3, a.y - 16, 3, 9);
+    g.shadowBlur = 0;
+    for (let i = 0; i < 4; i++) {
+      const ang = t * 2 + i * Math.PI / 2;
+      g.fillStyle = 'rgba(182,255,58,0.9)';
+      g.beginPath(); g.arc(a.x + Math.cos(ang) * 16, a.y + Math.sin(ang) * 8, 1.8, 0, Math.PI * 2); g.fill();
+    }
+  }
+}
+
+function drawCash(t) {
+  g.textAlign = 'center';
+  for (const c of st.cash) {
+    if (c.got) continue;
+    const bob = Math.sin(t * 4 + c.x) * 2;
+    g.fillStyle = '#0f2a0a'; g.fillRect(c.x - 9, c.y - 5 + bob, 18, 10);
+    g.strokeStyle = ACID; g.strokeRect(c.x - 9, c.y - 5 + bob, 18, 10);
+    g.fillStyle = ACID; g.font = 'bold 9px sans-serif';
+    g.fillText('$', c.x, c.y + 3 + bob);
+  }
+  g.textAlign = 'left';
+}
+
+// герой: используется и в игре, и в меню (px, py — центр, sc — масштаб)
+function drawHero(px, py, t, face, walking, ph, sc) {
+  const bob = (walking ? Math.abs(Math.sin(ph)) * 2.2 : Math.sin(t * 2.2) * 0.6) * sc;
+  const sw = walking ? Math.sin(ph) : 0;
+  const breathe = walking ? 0 : Math.sin(t * 2.2) * 0.4;
+
+  g.fillStyle = 'rgba(0,0,0,0.55)';
+  g.beginPath(); g.ellipse(px, py + 13 * sc, (11 - bob / sc * 0.6) * sc, 4 * sc, 0, 0, Math.PI * 2); g.fill();
+
+  g.save();
+  g.translate(px, py - bob);
+  g.scale(face * sc, sc);
+
+  g.fillStyle = '#070707';
+  g.save(); g.translate(-4, 6); g.rotate(sw * 0.25); g.fillRect(-2.5, 0, 5, 10); g.restore();
+  g.save(); g.translate(4, 6); g.rotate(-sw * 0.25); g.fillRect(-2.5, 0, 5, 10); g.restore();
+
+  const hg = g.createRadialGradient(-4, -5, 2, 0, 0, 14);
+  hg.addColorStop(0, '#2d2d2d'); hg.addColorStop(1, '#030303');
+  g.fillStyle = hg;
+  g.beginPath(); g.ellipse(0, 2 + breathe, 9.5, 10.5, 0, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = 'rgba(182,255,58,0.55)'; g.lineWidth = 1 / sc; g.stroke();
+  g.fillStyle = ACID; g.fillRect(-7, 6 + breathe, 14, 2);
+  g.fillStyle = 'rgba(255,255,255,0.08)'; g.beginPath(); g.ellipse(-3, -2, 3, 5, 0.3, 0, Math.PI * 2); g.fill();
+
+  g.fillStyle = '#050505';
+  g.save(); g.translate(-9, -1); g.rotate(-sw * 0.35); g.fillRect(-2.5, 0, 5, 11); g.restore();
+  g.save(); g.translate(9, -1); g.rotate(sw * 0.35); g.fillRect(-2.5, 0, 5, 11); g.restore();
+
+  const sway = Math.sin(t * 6) * 0.05 + (walking ? -sw * 0.15 : 0);
+  g.strokeStyle = '#000'; g.lineWidth = 1.5 / sc;
+  for (const side of [-1, 1]) {
+    g.save(); g.translate(side * 4, -16); g.rotate(side * -0.12 + sway * side);
+    g.fillStyle = '#f2f2f2';
+    g.beginPath(); g.ellipse(0, -10, 3.4, 10, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#e8a0b0';
+    g.beginPath(); g.ellipse(0, -9, 1.4, 7, 0, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+
+  const mg = g.createRadialGradient(-3, -15, 1, 0, -11, 12);
+  mg.addColorStop(0, '#ffffff'); mg.addColorStop(1, '#8c8c8c');
+  g.fillStyle = mg;
+  g.beginPath(); g.ellipse(0, -11 + breathe * 0.5, 9, 9.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+
+  const blink = (t % 4) < 0.12;
+  g.strokeStyle = '#000'; g.lineWidth = 2 / sc;
+  if (!blink) {
+    for (const ex of [-3.5, 3.5]) {
+      g.beginPath();
+      g.moveTo(ex - 2.2, -14); g.lineTo(ex + 2.2, -9.8);
+      g.moveTo(ex + 2.2, -14); g.lineTo(ex - 2.2, -9.8);
+      g.stroke();
+    }
+  } else {
+    g.beginPath(); g.moveTo(-5.5, -12); g.lineTo(-1.5, -12); g.moveTo(1.5, -12); g.lineTo(5.5, -12); g.stroke();
+  }
+  g.beginPath(); g.moveTo(-2, -4.5); g.lineTo(2, -4.5); g.stroke();
+  g.lineWidth = 1;
+  g.restore();
+}
+
+function drawPlayer(t) { drawHero(st.x, st.y, t, st.face, st.moving, st.walk, 1); }
+
+function drawCops(t) {
+  for (const c of st.cops) {
+    const on = Math.floor(t * 8) % 2;
+    const col = on ? '255,51,68' : '51,119,255';
+    const a = Math.atan2(st.y - c.y, st.x - c.x);
+    g.save(); g.translate(c.x, c.y); g.rotate(a);
+    const bg = g.createLinearGradient(0, 0, 90, 0);
+    bg.addColorStop(0, 'rgba(255,255,220,0.22)'); bg.addColorStop(1, 'rgba(255,255,220,0)');
+    g.fillStyle = bg; g.beginPath(); g.moveTo(10, -6); g.lineTo(90, -22); g.lineTo(90, 22); g.lineTo(10, 6); g.closePath(); g.fill();
+    g.restore();
+    const hg = g.createRadialGradient(c.x, c.y, 2, c.x, c.y, 30);
+    hg.addColorStop(0, 'rgba(' + col + ',0.45)'); hg.addColorStop(1, 'rgba(' + col + ',0)');
+    g.fillStyle = hg; g.beginPath(); g.arc(c.x, c.y, 30, 0, Math.PI * 2); g.fill();
+    g.save(); g.translate(c.x, c.y); g.rotate(a);
+    g.fillStyle = '#0e0e10'; g.fillRect(-11, -6, 22, 12);
+    g.fillStyle = '#8fb4ff'; g.fillRect(2, -4, 6, 8);
+    g.fillStyle = on ? '#ff3344' : '#222'; g.fillRect(-9, -9, 6, 3);
+    g.fillStyle = on ? '#222' : '#3377ff'; g.fillRect(3, -9, 6, 3);
+    g.restore();
+  }
+}
+
+function drawParts() {
+  for (const p of st.parts) {
+    g.globalAlpha = Math.max(0, p.life / p.max);
+    g.fillStyle = p.col;
+    g.fillRect(p.x, p.y, 3, 3);
+  }
+  g.globalAlpha = 1;
+}
+
+function drawPops() {
+  g.textAlign = 'center'; g.font = 'bold 18px Impact, "Arial Narrow", sans-serif';
+  for (const p of st.pops) {
+    g.globalAlpha = Math.max(0, p.life / 1.4);
+    g.fillStyle = p.col;
+    g.fillText(p.text, p.x, p.y - (1.4 - p.life) * 35);
+  }
+  g.globalAlpha = 1; g.textAlign = 'left';
+}
+
+function drawRain(t) {
+  if (!DATA.settings.rain) return;
+  g.strokeStyle = 'rgba(182,255,58,0.13)'; g.lineWidth = 1;
+  g.beginPath();
+  for (const r of RAIN) {
+    const y = (r.y + t * r.v) % H;
+    g.moveTo(r.x, y); g.lineTo(r.x - 4, y + 12);
+  }
+  g.stroke();
+}
+
+function drawVignette() {
+  const vg = g.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.6);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.7)');
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+}
+
+function drawHUD() {
+  g.textAlign = 'right'; g.fillStyle = ACID;
+  g.font = 'bold 28px Impact, "Arial Narrow", sans-serif';
+  g.shadowBlur = 10; g.shadowColor = ACID;
+  g.fillText('$' + st.money.toLocaleString('ru-RU'), W - 16, 36);
+  g.shadowBlur = 0;
+  g.font = 'bold 16px Impact, "Arial Narrow", sans-serif';
+  g.fillStyle = st.alert ? '#ff3344' : ACID;
+  g.fillText(st.alert ? '● ТРЕВОГА' : '● Тихо', W - 16, 62);
+  g.fillStyle = ACID;
+
+  const L = LEVELS[st.li];
+  g.textAlign = 'left';
+  g.font = 'bold 18px Impact, "Arial Narrow", sans-serif';
+  g.fillText('M144ER LAB', 16, 30);
+  g.font = '14px sans-serif';
+  g.fillText('Уровень ' + (st.li + 1) + '/' + LEVELS.length + ' · ' + L.name, 16, 52);
+  g.fillText('Цель: ' + L.goal + ' — ' + L.prog(st), 16, 70);
+
+  g.textAlign = 'center';
+  g.font = 'bold 15px Impact, "Arial Narrow", sans-serif';
+  if (!st.hack && st.transition <= 0) {
+    if (st.bank && dist(st.x, st.y, st.bank.x, st.bank.y) < 110) g.fillText('E — ограбить банк', st.x, st.y - 34);
+    else if (st.term && dist(st.x, st.y, st.term.x, st.term.y) < 80) g.fillText('E — взлом систем', st.x, st.y - 34);
+  }
+
+  if (st.msgT > 0) {
+    g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(W / 2 - 330, H - 44, 660, 30);
+    g.fillStyle = ACID; g.font = '15px sans-serif';
+    g.fillText(st.msg, W / 2, H - 24);
+  }
+  g.textAlign = 'left';
+  g.fillStyle = 'rgba(182,255,58,0.5)'; g.font = '12px sans-serif';
+  g.fillText('WASD / стрелки · Shift — рывок · E — действие · Esc — меню', 16, H - 10);
+}
+
+function drawHack(t) {
+  const h = st.hack;
+  if (!h) return;
+  g.fillStyle = 'rgba(0,0,0,0.82)'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 6; i++) {
+    g.fillStyle = 'rgba(182,255,58,0.08)';
+    g.fillRect(0, (t * 300 + i * 97) % H, W, 2);
+  }
+  g.strokeStyle = ACID; g.lineWidth = 2;
+  g.strokeRect(W / 2 - 260, H / 2 - 130, 520, 260);
+  g.lineWidth = 1;
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 30px Impact, "Arial Narrow", sans-serif';
+  g.shadowBlur = 12; g.shadowColor = ACID;
+  g.fillText('ВЗЛОМ СИСТЕМ', W / 2, H / 2 - 80);
+  g.shadowBlur = 0;
+  g.font = '16px sans-serif';
+  g.fillText('Повтори последовательность стрелками', W / 2, H / 2 - 50);
+  for (let i = 0; i < 4; i++) {
+    const x = W / 2 - 150 + i * 100, y = H / 2 + 10;
+    const done = i < h.i, cur = i === h.i;
+    const pulse = cur ? 0.15 + 0.1 * Math.sin(t * 8) : 0.15;
+    g.fillStyle = done ? ACID : (cur ? 'rgba(182,255,58,' + pulse + ')' : '#0b0d09');
+    g.fillRect(x - 36, y - 36, 72, 72);
+    g.strokeStyle = cur ? ACID : 'rgba(182,255,58,0.3)';
+    g.strokeRect(x - 36, y - 36, 72, 72);
+    g.fillStyle = done ? '#000' : ACID;
+    g.font = 'bold 40px sans-serif';
+    g.fillText(SYM[h.seq[i]], x, y + 14);
+  }
+  if (h.wrong > 0) { g.fillStyle = 'rgba(255,51,68,0.25)'; g.fillRect(0, 0, W, H); }
+  g.font = '13px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+  g.fillText('Ошибка поднимает тревогу. Выход — только взлом.', W / 2, H / 2 + 110);
+  g.textAlign = 'left';
+}
+
+function drawTransition() {
+  if (st.transition <= 0 || st.won) return;
+  const a = Math.min(1, (3 - st.transition) * 2) * 0.65;
+  g.fillStyle = 'rgba(0,0,0,' + a + ')'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.fillStyle = ACID; g.shadowBlur = 20; g.shadowColor = ACID;
+  g.font = 'bold 44px Impact, "Arial Narrow", sans-serif';
+  g.fillText('УРОВЕНЬ ПРОЙДЕН', W / 2, H / 2 - 4);
+  g.shadowBlur = 0;
+  g.font = '18px sans-serif';
+  g.fillText(LEVELS[st.li].name, W / 2, H / 2 + 26);
+  g.textAlign = 'left';
+}
+
+function drawGame(now, t) {
+  g.save();
+  const sh = DATA.settings.shake ? st.shake : 0;
+  if (sh > 0) g.translate((Math.random() - 0.5) * sh * 12, (Math.random() - 0.5) * sh * 12);
+  g.fillStyle = '#000'; g.fillRect(-20, -20, W + 40, H + 40);
+  drawTiles(t);
+  drawArts(t);
+  drawCash(t);
+  drawHare(t);
+  drawCops(t);
+  drawPlayer(t);
+  drawParts();
+  drawPops();
+  g.restore();
+
+  drawRain(t);
+  drawVignette();
+  if (st.flash > 0) { g.fillStyle = 'rgba(182,255,58,' + (st.flash * 0.6) + ')'; g.fillRect(0, 0, W, H); }
+  drawHUD();
+  drawTransition();
+  if (st.won) {
+    g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(W / 2 - 280, H / 2 - 50, 560, 100);
+    g.fillStyle = ACID; g.textAlign = 'center';
+    g.font = 'bold 26px Impact, "Arial Narrow", sans-serif';
+    g.fillText('M144ER LAB — НЕ ДЛЯ ВСЕХ', W / 2, H / 2);
+    g.font = '15px sans-serif';
+    g.fillText('Все ' + LEVELS.length + ' уровней пройдены · Enter — в меню', W / 2, H / 2 + 28);
+    g.textAlign = 'left';
+  }
+  drawHack(t);
+}
+
+// ---------- брифинги ----------
+function showBrief(lines, next) { UI.scene = 'brief'; UI.brief = { lines, i: 0, chars: 0, next }; }
+function advanceBrief() {
+  const b = UI.brief; if (!b) return;
+  const full = b.lines[b.i].text.length;
+  if (b.chars < full) { b.chars = full; return; }
+  b.i++; b.chars = 0;
+  if (b.i >= b.lines.length) { const f = b.next; UI.brief = null; f(); }
+}
+function skipBrief() { const b = UI.brief; if (!b) return; const f = b.next; UI.brief = null; f(); }
+function wrapText(text, x, y, maxW, lh) {
+  const words = text.split(' '); let line = '', yy = y;
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (g.measureText(test).width > maxW) { g.fillText(line, x, yy); line = w; yy += lh; }
+    else line = test;
+  }
+  g.fillText(line, x, yy);
+}
+function drawBrief(t) {
+  drawBackdrop(t);
+  const b = UI.brief; if (!b) return;
+  const line = b.lines[b.i];
+  drawHero(W / 2, 250, t, 1, false, 0, 3);
+  const bx = 60, by = H - 190, bw = W - 120, bh = 150;
+  g.fillStyle = 'rgba(0,0,0,0.88)'; g.fillRect(bx, by, bw, bh);
+  g.strokeStyle = ACID; g.strokeRect(bx, by, bw, bh);
+  g.textAlign = 'left'; g.fillStyle = ACID;
+  g.font = 'bold 22px Impact, "Arial Narrow", sans-serif';
+  g.fillText(line.who.toUpperCase(), bx + 20, by + 34);
+  g.font = '18px sans-serif'; g.fillStyle = '#e9f5d0';
+  wrapText(line.text.slice(0, Math.floor(b.chars)), bx + 20, by + 64, bw - 40, 24);
+  if (b.chars >= line.text.length) {
+    g.fillStyle = ACID; g.textAlign = 'right'; g.font = '13px sans-serif';
+    g.fillText('Enter ▶', bx + bw - 20, by + bh - 14);
+  }
+  g.textAlign = 'left'; g.fillStyle = 'rgba(182,255,58,0.5)'; g.font = '12px sans-serif';
+  g.fillText('Enter / клик — дальше · Esc — пропустить · реплика ' + (b.i + 1) + '/' + b.lines.length, bx, by - 10);
+}
+
+// ---------- секретные зайцы ----------
+function drawHareFig(x, y, type, t, sc) {
+  const ht = HARE_TYPES.find(h => h.id === type) || HARE_TYPES[0];
+  const bob = Math.sin(t * 3) * 2 * sc;
+  g.save();
+  g.translate(x, y + bob);
+  g.scale(sc, sc);
+  g.shadowBlur = 16; g.shadowColor = ht.col;
+  const earCol = type === 'ghost' ? 'rgba(255,255,255,0.35)' : ht.col;
+  g.fillStyle = earCol;
+  g.beginPath(); g.ellipse(-4, -16, 3, 9, -0.12, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.ellipse(4, -16, 3, 9, 0.12, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#050505';
+  g.beginPath(); g.ellipse(0, 4, 9, 10, 0, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = ht.col; g.lineWidth = 1.5 / sc; g.stroke();
+  g.fillStyle = type === 'ghost' ? 'rgba(255,255,255,0.5)' : '#ffffff';
+  g.beginPath(); g.ellipse(0, -9, 8, 8, 0, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0;
+  g.strokeStyle = '#000'; g.lineWidth = 1.8 / sc;
+  for (const ex of [-3, 3]) {
+    g.beginPath();
+    g.moveTo(ex - 2, -11); g.lineTo(ex + 2, -7);
+    g.moveTo(ex + 2, -11); g.lineTo(ex - 2, -7);
+    g.stroke();
+  }
+  g.restore();
+}
+function drawHare(t) {
+  const h = st.hare; if (!h) return;
+  const d = dist(st.x, st.y, h.x, h.y);
+  if (d < 260) {
+    g.strokeStyle = 'rgba(182,255,58,' + (0.3 + 0.2 * Math.sin(t * 6)) + ')';
+    g.beginPath(); g.arc(h.x, h.y, 22 + 3 * Math.sin(t * 6), 0, Math.PI * 2); g.stroke();
+  }
+  if (d < 120) drawHareFig(h.x, h.y, h.type, t, 0.8);
+  else if (d < 260) {
+    g.fillStyle = 'rgba(182,255,58,' + (0.4 + 0.2 * Math.sin(t * 4)) + ')';
+    g.font = 'bold 14px sans-serif'; g.textAlign = 'center';
+    g.fillText('?', h.x, h.y + 5);
+    g.textAlign = 'left';
+  }
+}
+
+function drawCollection(t) {
+  drawBackdrop(t);
+  UI.rects = [];
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 30px Impact, "Arial Narrow", sans-serif';
+  g.fillText('КОЛЛЕКЦИЯ M144ER', W / 2, 60);
+  const cw = 150, ch = 200, gap = 16, x0 = (W - (5 * cw + 4 * gap)) / 2, y0 = 100;
+  HARE_TYPES.forEach((ht, i) => {
+    const x = x0 + i * (cw + gap), y = y0, got = DATA.collect.includes(ht.id);
+    g.fillStyle = 'rgba(10,14,6,0.85)'; g.fillRect(x, y, cw, ch);
+    g.strokeStyle = got ? ht.col : '#333'; g.strokeRect(x, y, cw, ch);
+    if (got) drawHareFig(x + cw / 2, y + 95, ht.id, t, 2.4);
+    else { g.fillStyle = '#333'; g.font = 'bold 60px Impact, "Arial Narrow", sans-serif'; g.fillText('?', x + cw / 2, y + 115); }
+    g.fillStyle = got ? ht.col : '#555';
+    g.font = 'bold 18px Impact, "Arial Narrow", sans-serif';
+    g.fillText(got ? ht.name : 'Не найден', x + cw / 2, y + 170);
+    g.font = '12px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+    g.fillText(ht.rarity, x + cw / 2, y + 188);
+  });
+  const found = Object.keys(DATA.hareLevels).length;
+  g.font = '16px sans-serif'; g.fillStyle = ACID;
+  g.fillText('Собрано типов: ' + DATA.collect.length + ' / 5 · Найдено зайцев: ' + found + ' / ' + LEVELS.length, W / 2, 340);
+  const reward = '$' + SET_REWARD.toLocaleString('ru-RU');
+  g.fillStyle = DATA.setReward ? ACID : 'rgba(182,255,58,0.6)';
+  g.fillText(DATA.setReward ? 'Полный набор собран · награда ' + reward + ' получена' : 'Награда за полный набор: ' + reward, W / 2, 366);
+  const bx = W / 2 - 100, by = 440, bw = 200, bh = 42;
+  g.fillStyle = 'rgba(10,14,6,0.85)'; g.fillRect(bx, by, bw, bh);
+  g.strokeStyle = ACID; g.strokeRect(bx, by, bw, bh);
+  g.fillStyle = ACID; g.font = 'bold 20px Impact, "Arial Narrow", sans-serif';
+  g.fillText('Назад', W / 2, by + 28);
+  UI.rects.push({ x: bx, y: by, w: bw, h: bh, fn: () => { UI.scene = 'menu'; UI.sel = 0; } });
+  g.textAlign = 'left';
+}
+
+// ---------- RABBIT DASH: мини-игра (изолирована от основной) ----------
+const DASH_GROUND = 430, DASH_PX = 170, DASH_GRAV = 2600, DASH_JUMP = -860, DASH_DBL = -740;
+const DASH_PAUSE = { x: W - 56, y: 12, w: 40, h: 32 };
+const JUMP_KEYS = [' ', 'arrowup', 'w', 'e'];
+const DASH_SKY = (() => { const r = rng(7); return Array.from({ length: 26 }, () => ({ x: r() * (W + 200), w: 30 + r() * 70, h: 80 + r() * 260, f: r() })); })();
+const DASH = {
+  state: 'idle', time: 0, dist: 0, speed: 360, y: DASH_GROUND, vy: 0, grounded: true, dblUsed: false,
+  walk: 0, obs: [], coins: [], nextX: W + 200, coinsGot: 0, parts: [], touchHold: false,
+  shake: 0, reward: 0, newRecord: false, trail: 0
+};
+
+function drawList(t, title, items, y0 = 200, step = 60) {
+  drawBackdrop(t);
+  UI.rects = [];
+  g.textAlign = 'center'; g.fillStyle = ACID; g.shadowBlur = 20; g.shadowColor = ACID;
+  g.font = 'bold 52px Impact, "Arial Narrow", sans-serif';
+  g.fillText(title, W / 2, 150);
+  g.shadowBlur = 0;
+  items.forEach((it, i) => {
+    const w = 340, h = 46, x = W / 2 - w / 2, y = y0 + i * step;
+    const off = it.on === false, sel = i === UI.sel && !off;
+    g.fillStyle = sel ? ACID : 'rgba(10,14,6,0.85)'; g.fillRect(x, y, w, h);
+    g.strokeStyle = off ? '#333' : ACID; g.lineWidth = 2; g.strokeRect(x, y, w, h); g.lineWidth = 1;
+    g.fillStyle = off ? '#555' : (sel ? '#000' : ACID);
+    g.font = 'bold 22px Impact, "Arial Narrow", sans-serif';
+    g.fillText(it.label, W / 2, y + 30);
+    if (!off) UI.rects.push({ x, y, w, h, fn: () => { UI.sel = i; activate(it, 1); } });
+  });
+  g.textAlign = 'left';
+}
+function drawDashRec(t) {
+  drawBackdrop(t);
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 44px Impact, "Arial Narrow", sans-serif';
+  g.fillText('РЕКОРД RABBIT DASH', W / 2, 180);
+  g.font = 'bold 96px Impact, "Arial Narrow", sans-serif';
+  g.shadowBlur = 24; g.shadowColor = ACID;
+  g.fillText(String(DATA.dashBest), W / 2, 310);
+  g.shadowBlur = 0;
+  g.font = '16px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+  g.fillText('Enter / Esc — назад', W / 2, 380);
+  g.textAlign = 'left';
+}
+
+function dashBurst(x, y, n, col, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = Math.random() * spd;
+    DASH.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, col });
+  }
+}
+function dashScore() { return Math.floor(DASH.dist / 10) + DASH.coinsGot * 5; }
+function dashStart() {
+  Object.assign(DASH, {
+    state: 'play', time: 0, dist: 0, speed: 360, y: DASH_GROUND, vy: 0, grounded: true, dblUsed: false,
+    walk: 0, obs: [], coins: [], nextX: W + 200, coinsGot: 0, parts: [], touchHold: false,
+    shake: 0, reward: 0, newRecord: false, trail: 0
+  });
+  for (const k in keys) keys[k] = false;
+  UI.scene = 'dash';
+}
+function dashExit() {
+  DASH.state = 'idle';
+  for (const k in keys) keys[k] = false;
+  UI.scene = 'dashmenu'; UI.sel = 0;
+}
+function dashResume() { if (DASH.state === 'pause') DASH.state = 'play'; }
+function dashEsc() { if (DASH.state === 'play') DASH.state = 'pause'; else dashExit(); }
+function dashJump(dbl) {
+  DASH.vy = dbl ? DASH_DBL : DASH_JUMP;
+  if (dbl) DASH.dblUsed = true; else DASH.grounded = false;
+  dashBurst(DASH_PX, DASH.y, dbl ? 10 : 6, dbl ? '#ffffff' : ACID, 120, 0.4);
+  beep(dbl ? 500 : 300, dbl ? 900 : 600, 0.12, 'sine', 0.03);
+}
+function dashPress() {
+  if (DASH.state !== 'play') return;
+  if (DASH.grounded) dashJump(false);
+  else if (!DASH.dblUsed) dashJump(true);
+}
+function dashDie() {
+  if (DASH.state !== 'play') return;
+  DASH.state = 'over'; DASH.shake = 1;
+  dashBurst(DASH_PX, DASH.y - 20, 40, '#ff3344', 300, 0.9);
+  beep(300, 60, 0.6, 'sawtooth', 0.05);
+  const score = dashScore();
+  DASH.reward = DASH.coinsGot * 10 + Math.floor(score / 30);
+  DASH.newRecord = score > DATA.dashBest;
+  if (DASH.newRecord) DATA.dashBest = score;
+  if (!DATA.save) DATA.save = { level: 0, money: 0, maxLevel: 1 };
+  DATA.save.money += DASH.reward;
+  persist();
+}
+function dashSpawnAt(x) {
+  const t = DASH.time;
+  const pool = t < 6 ? ['spike'] : t < 14 ? ['spike', 'block'] : t < 26 ? ['spike', 'block', 'pit'] : ['spike', 'block', 'pit', 'laser', 'spike2'];
+  const type = pool[Math.floor(Math.random() * pool.length)];
+  let w;
+  if (type === 'spike') { DASH.obs.push({ type, x, w: 34, h: 34 }); w = 34; }
+  else if (type === 'spike2') { DASH.obs.push({ type: 'spike', x, w: 34, h: 34 }, { type: 'spike', x: x + 34, w: 34, h: 34 }); w = 68; }
+  else if (type === 'block') { const h = Math.random() < 0.5 ? 70 : 100; DASH.obs.push({ type, x, w: 60, h }); w = 60; }
+  else if (type === 'pit') { w = 110 + Math.random() * 60; DASH.obs.push({ type, x, w, h: 0 }); }
+  else { w = 110; DASH.obs.push({ type: 'laser', x, w, phase: Math.random() * 10, active: false }); }
+  if (Math.random() < 0.6) {
+    for (let j = 0; j < 3; j++) DASH.coins.push({ x: x + w / 2 + (j - 1) * 28, y: DASH_GROUND - 120 - (j === 1 ? 20 : 0), got: false });
+  }
+  const timeGap = Math.max(0.6, 1.15 - t * 0.01);
+  return x + w + DASH.speed * timeGap * (0.9 + Math.random() * 0.4);
+}
+function updateDashFx(dt) {
+  for (const p of DASH.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.95; p.vy *= 0.95; p.life -= dt; }
+  DASH.parts = DASH.parts.filter(p => p.life > 0);
+  DASH.shake = Math.max(0, DASH.shake - dt * 2);
+}
+function dashUpdate(dt) {
+  const d = DASH;
+  if (d.state !== 'play') { updateDashFx(dt); return; }
+  d.time += dt;
+  d.speed = Math.min(760, 360 + d.time * 6);
+  d.dist += d.speed * dt;
+  if (d.grounded) d.walk += dt * 16;
+  d.trail -= dt;
+  if (d.grounded && d.trail <= 0) { d.trail = 0.08; dashBurst(DASH_PX - 10, DASH_GROUND, 1, 'rgba(182,255,58,0.5)', 30, 0.3); }
+  const hold = keys[' '] || keys.arrowup || keys.w || keys.e || d.touchHold;
+  if (hold && d.grounded) dashJump(false);
+  d.vy += DASH_GRAV * dt;
+  d.y += d.vy * dt;
+  const inPit = d.obs.some(o => o.type === 'pit' && DASH_PX > o.x && DASH_PX < o.x + o.w);
+  if (!inPit && d.y >= DASH_GROUND) {
+    if (!d.grounded && d.vy > 0) dashBurst(DASH_PX, DASH_GROUND, 8, ACID, 120, 0.3);
+    d.y = DASH_GROUND; d.vy = 0; d.grounded = true; d.dblUsed = false;
+  } else d.grounded = false;
+  if (d.y > DASH_GROUND + 30) { dashDie(); return; }
+
+  for (const o of d.obs) o.x -= d.speed * dt;
+  for (const c of d.coins) c.x -= d.speed * dt;
+  d.obs = d.obs.filter(o => o.x + o.w > -20);
+  d.coins = d.coins.filter(c => c.x > -30);
+  d.nextX -= d.speed * dt;
+  while (d.nextX < W + 100) d.nextX = dashSpawnAt(d.nextX);
+
+  for (const o of d.obs) {
+    if (o.type === 'laser') o.active = ((d.time * 1.3 + o.phase) % 1.2) < 0.7;
+    if (o.x + o.w < DASH_PX - 12 || o.x > DASH_PX + 12) continue;
+    if ((o.type === 'spike' || o.type === 'block') && d.y > DASH_GROUND - o.h + 2) { dashDie(); return; }
+    if (o.type === 'laser' && o.active && d.y - 40 < DASH_GROUND - 96) { dashDie(); return; }
+  }
+  for (const c of d.coins) {
+    if (!c.got && Math.hypot(c.x - DASH_PX, c.y - (d.y - 20)) < 26) {
+      c.got = true; d.coinsGot++;
+      dashBurst(c.x, c.y, 10, ACID, 140, 0.5);
+      beep(1200, 1600, 0.1, 'sine', 0.03);
+    }
+  }
+  updateDashFx(dt);
+}
+
+function dashKeyDown(e, k) {
+  if (k === 'escape') { dashEsc(); return; }
+  if (DASH.state === 'play') { if (JUMP_KEYS.includes(k)) dashPress(); return; }
+  if (DASH.state === 'pause' && (k === 'enter' || k === 'e' || k === ' ')) { dashResume(); return; }
+  if (DASH.state === 'over' && (k === 'enter' || k === 'e' || k === ' ')) dashStart();
+}
+function dashPointer(x, y) {
+  if (DASH.state !== 'play') return false;
+  const p = DASH_PAUSE;
+  if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) { DASH.state = 'pause'; return true; }
+  DASH.touchHold = true;
+  dashPress();
+  return true;
+}
+cv.addEventListener('pointerup', () => { DASH.touchHold = false; });
+cv.addEventListener('pointerleave', () => { DASH.touchHold = false; });
+
+function dashButton(x, y, w, h, label, fn) {
+  g.fillStyle = 'rgba(10,14,6,0.85)'; g.fillRect(x, y, w, h);
+  g.strokeStyle = ACID; g.strokeRect(x, y, w, h);
+  g.fillStyle = ACID; g.font = 'bold 20px Impact, "Arial Narrow", sans-serif';
+  g.textAlign = 'center'; g.fillText(label, x + w / 2, y + h / 2 + 7);
+  UI.rects.push({ x, y, w, h, fn });
+}
+function drawDashPause() {
+  g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 40px Impact, "Arial Narrow", sans-serif';
+  g.fillText('ПАУЗА', W / 2, 200);
+  dashButton(W / 2 - 120, 250, 240, 46, 'Продолжить', dashResume);
+  dashButton(W / 2 - 120, 310, 240, 46, 'В меню аркады', dashExit);
+  g.textAlign = 'left';
+}
+function drawDashOver() {
+  g.fillStyle = 'rgba(0,0,0,0.75)'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.fillStyle = '#ff3344'; g.font = 'bold 44px Impact, "Arial Narrow", sans-serif';
+  g.fillText('СТОЛКНОВЕНИЕ', W / 2, 160);
+  g.fillStyle = ACID; g.font = '24px sans-serif';
+  g.fillText('Счёт: ' + dashScore() + ' · Монеты: ' + DASH.coinsGot, W / 2, 215);
+  g.fillText('Рекорд: ' + DATA.dashBest + (DASH.newRecord ? ' — новый рекорд!' : ''), W / 2, 250);
+  g.fillText('Награда: $' + DASH.reward.toLocaleString('ru-RU'), W / 2, 285);
+  dashButton(W / 2 - 130, 330, 260, 46, 'Заново (Enter)', dashStart);
+  dashButton(W / 2 - 130, 390, 260, 46, 'В меню аркады', dashExit);
+  g.textAlign = 'left';
+}
+
+function drawDash(now) {
+  const t = now / 1000, d = DASH;
+  UI.rects = [];
+  g.save();
+  if (d.shake > 0 && DATA.settings.shake) g.translate((Math.random() - 0.5) * d.shake * 12, (Math.random() - 0.5) * d.shake * 12);
+  g.fillStyle = '#000'; g.fillRect(-20, -20, W + 40, H + 40);
+  const PERIOD = W + 200;
+  for (const b of DASH_SKY) {
+    const x = ((((b.x - d.dist * 0.25) % PERIOD) + PERIOD) % PERIOD) - 100;
+    g.fillStyle = '#0a0410'; g.fillRect(x, DASH_GROUND - b.h, b.w, b.h);
+    for (let wy = DASH_GROUND - b.h + 10; wy < DASH_GROUND - 12; wy += 14) {
+      if (b.f > 0.4 && Math.sin(wy * 3.1 + b.x) > 0.3) {
+        g.fillStyle = 'rgba(182,255,58,' + (0.25 + 0.2 * Math.sin(t * 2 + wy)) + ')';
+        g.fillRect(x + 6, wy, 5, 5);
+      }
+    }
+  }
+  g.fillStyle = '#050605'; g.fillRect(0, DASH_GROUND, W, H - DASH_GROUND);
+  g.strokeStyle = 'rgba(182,255,58,0.08)';
+  for (let x = -(d.dist % 60); x < W; x += 60) { g.beginPath(); g.moveTo(x, DASH_GROUND); g.lineTo(x - 30, H); g.stroke(); }
+  const pits = d.obs.filter(o => o.type === 'pit').sort((a, b) => a.x - b.x);
+  for (const p of pits) { g.fillStyle = '#000'; g.fillRect(p.x, DASH_GROUND, p.w, H - DASH_GROUND); }
+  g.shadowBlur = 12; g.shadowColor = ACID; g.strokeStyle = ACID; g.lineWidth = 2;
+  g.beginPath();
+  let cur = 0;
+  for (const p of pits) { g.moveTo(cur, DASH_GROUND); g.lineTo(p.x, DASH_GROUND); cur = p.x + p.w; }
+  g.moveTo(cur, DASH_GROUND); g.lineTo(W, DASH_GROUND);
+  g.stroke(); g.shadowBlur = 0; g.lineWidth = 1;
+
+  for (const o of d.obs) {
+    if (o.type === 'spike') {
+      g.fillStyle = '#ffffff'; g.beginPath();
+      g.moveTo(o.x, DASH_GROUND); g.lineTo(o.x + o.w / 2, DASH_GROUND - o.h); g.lineTo(o.x + o.w, DASH_GROUND);
+      g.closePath(); g.fill();
+      g.fillStyle = ACID; g.beginPath();
+      g.moveTo(o.x + 6, DASH_GROUND); g.lineTo(o.x + o.w / 2, DASH_GROUND - o.h * 0.6); g.lineTo(o.x + o.w - 6, DASH_GROUND);
+      g.closePath(); g.fill();
+    } else if (o.type === 'block') {
+      g.fillStyle = '#060806'; g.fillRect(o.x, DASH_GROUND - o.h, o.w, o.h);
+      g.strokeStyle = ACID; g.lineWidth = 2; g.strokeRect(o.x, DASH_GROUND - o.h, o.w, o.h); g.lineWidth = 1;
+      g.strokeStyle = 'rgba(255,255,255,0.35)'; g.beginPath();
+      g.moveTo(o.x + 8, DASH_GROUND - o.h + 8); g.lineTo(o.x + o.w - 8, DASH_GROUND - 8);
+      g.moveTo(o.x + o.w - 8, DASH_GROUND - o.h + 8); g.lineTo(o.x + 8, DASH_GROUND - 8);
+      g.stroke();
+    } else if (o.type === 'laser') {
+      const yb = DASH_GROUND - 100;
+      g.shadowBlur = o.active ? 14 : 0; g.shadowColor = ACID;
+      g.strokeStyle = o.active ? ACID : 'rgba(182,255,58,0.2)';
+      g.lineWidth = o.active ? 3 : 1;
+      g.setLineDash(o.active ? [] : [6, 6]);
+      g.beginPath(); g.moveTo(o.x, yb); g.lineTo(o.x + o.w, yb); g.stroke();
+      g.setLineDash([]); g.shadowBlur = 0; g.lineWidth = 1;
+      g.fillStyle = '#ffffff';
+      g.fillRect(o.x - 3, yb - 4, 6, 8); g.fillRect(o.x + o.w - 3, yb - 4, 6, 8);
+    }
+  }
+  for (const c of d.coins) {
+    if (c.got) continue;
+    const bob = Math.sin(t * 5 + c.x) * 2;
+    g.shadowBlur = 12; g.shadowColor = ACID; g.fillStyle = ACID;
+    g.beginPath(); g.arc(c.x, c.y + bob, 9, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+    g.fillStyle = '#ffffff'; g.beginPath(); g.arc(c.x, c.y + bob, 3, 0, Math.PI * 2); g.fill();
+  }
+  drawHero(DASH_PX, d.y - 14, t, 1, d.grounded && d.state === 'play', d.walk, 1.3);
+  for (const p of d.parts) {
+    g.globalAlpha = Math.max(0, p.life / p.max);
+    g.fillStyle = p.col; g.fillRect(p.x, p.y, 3, 3);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  g.textAlign = 'left'; g.fillStyle = ACID;
+  g.font = 'bold 22px Impact, "Arial Narrow", sans-serif';
+  g.fillText('СЧЁТ ' + dashScore(), 16, 36);
+  g.font = '16px sans-serif';
+  g.fillText('Монеты: ' + d.coinsGot + '   Рекорд: ' + Math.max(DATA.dashBest, dashScore()), 16, 58);
+  if (d.state === 'play') {
+    const p = DASH_PAUSE;
+    g.fillStyle = 'rgba(10,14,6,0.85)'; g.fillRect(p.x, p.y, p.w, p.h);
+    g.strokeStyle = ACID; g.strokeRect(p.x, p.y, p.w, p.h);
+    g.fillStyle = ACID; g.fillRect(p.x + 12, p.y + 8, 5, 16); g.fillRect(p.x + 23, p.y + 8, 5, 16);
+  }
+  g.textAlign = 'center'; g.font = '13px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.5)';
+  g.fillText('Пробел / ↑ / E — прыжок, второе нажатие — двойной · Esc — пауза', W / 2, H - 12);
+  g.textAlign = 'left';
+  if (d.state === 'pause') drawDashPause();
+  if (d.state === 'over') drawDashOver();
+}
+
+// ---------- M144 STREET RACE: аркадная гонка (изолирована) ----------
+const RACE_LANES = [345, 435, 525, 615];
+const RACE_PY = 430;
+const RACE_CARS = [
+  { id: 'm144', name: 'M144 City', cost: 0, need: 0, stats: [6, 8, 7], desc: 'Компактный городской' },
+  { id: 'sport', name: 'Sport Coupe', cost: 800, need: 0, stats: [7, 7, 7], desc: 'Спортивное купе' },
+  { id: 'super', name: 'Acid Supercar', cost: 2500, need: 0, stats: [9, 6, 8], desc: 'Агрессивный суперкар' },
+  { id: 'neon', name: 'Neon Racer', cost: 2000, need: 0, stats: [8, 8, 9], desc: 'Неоновый гоночный' },
+  { id: 'rare', name: 'Gold Hare', cost: 0, need: 1500, stats: [7, 9, 6], desc: 'Редкая коллекционная' }
+];
+const RACE = {
+  state: 'idle', time: 0, dist: 0, speed: 300, lane: 1, x: RACE_LANES[1], obs: [], coins: [], spawnT: 0.6,
+  coinsGot: 0, parts: [], nitro: 100, nitroOn: false, shake: 0, reward: 0, newRecord: false, trail: 0, note: ''
+};
+const RACE_SIDE = (() => { const r = rng(9); return Array.from({ length: 30 }, () => ({ side: r() < 0.5 ? 0 : 1, y: r() * H, w: 40 + r() * 80, h: 80 + r() * 200, f: r() })); })();
+
+function raceCarOwned(id) { return DATA.race.owned.includes(id); }
+function raceCarById(id) { return RACE_CARS.find(c => c.id === id) || RACE_CARS[0]; }
+function raceMenuItems() {
+  return [
+    { label: 'Играть', act: () => raceStart() },
+    { label: 'Выбор машины', act: () => { UI.scene = 'racecars'; UI.sel = 0; RACE.note = ''; } },
+    { label: 'Рекорд', act: () => { UI.scene = 'racerec'; } },
+    { label: 'Назад', act: () => { UI.scene = 'arcade'; UI.sel = 0; } }
+  ];
+}
+function raceCarItems() {
+  return RACE_CARS.map(c => {
+    const own = raceCarOwned(c.id), sel = DATA.race.selected === c.id;
+    let status;
+    if (own) status = sel ? 'выбрана' : 'открыта';
+    else if (c.need) status = 'рекорд ' + c.need;
+    else status = '$' + c.cost.toLocaleString('ru-RU');
+    return { label: c.name + ' — ' + status, act: () => raceCarAct(c) };
+  }).concat([{ label: 'Назад', act: () => { UI.scene = 'racemenu'; UI.sel = 0; } }]);
+}
+function raceCarAct(c) {
+  if (raceCarOwned(c.id)) { DATA.race.selected = c.id; persist(); RACE.note = 'Машина выбрана'; return; }
+  if (c.need) {
+    if (DATA.race.best >= c.need) { DATA.race.owned.push(c.id); DATA.race.selected = c.id; persist(); RACE.note = c.name + ' открыта!'; return; }
+    RACE.note = 'Откроется при рекорде ' + c.need; return;
+  }
+  if (!DATA.save || DATA.save.money < c.cost) { RACE.note = 'Не хватает денег: нужно $' + c.cost.toLocaleString('ru-RU'); return; }
+  DATA.save.money -= c.cost;
+  DATA.race.owned.push(c.id);
+  DATA.race.selected = c.id;
+  persist();
+  RACE.note = c.name + ' куплена';
+}
+
+function raceBurst(x, y, n, col, spd, life) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = Math.random() * spd;
+    RACE.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life, max: life, col });
+  }
+}
+function raceScore() { return Math.floor(RACE.dist / 10) + RACE.coinsGot * 5; }
+function raceStart() {
+  Object.assign(RACE, {
+    state: 'play', time: 0, dist: 0, speed: 300, lane: 1, x: RACE_LANES[1], obs: [], coins: [], spawnT: 0.6,
+    coinsGot: 0, parts: [], nitro: 100, nitroOn: false, shake: 0, reward: 0, newRecord: false, trail: 0, note: ''
+  });
+  for (const k in keys) keys[k] = false;
+  UI.scene = 'race';
+}
+function raceExit() {
+  RACE.state = 'idle';
+  for (const k in keys) keys[k] = false;
+  UI.scene = 'racemenu'; UI.sel = 0;
+}
+function raceEsc() { if (RACE.state === 'play') RACE.state = 'pause'; else raceExit(); }
+function raceSteer(dir) {
+  if (RACE.state !== 'play') return;
+  RACE.lane = Math.max(0, Math.min(RACE_LANES.length - 1, RACE.lane + dir));
+}
+function raceKeyDown(k) {
+  if (k === 'escape') { raceEsc(); return; }
+  if (RACE.state === 'play') {
+    if (k === 'arrowleft' || k === 'a') raceSteer(-1);
+    else if (k === 'arrowright' || k === 'd') raceSteer(1);
+    return;
+  }
+  if (RACE.state === 'pause' && (k === 'enter' || k === ' ' || k === 'e')) { RACE.state = 'play'; return; }
+  if (RACE.state === 'over' && (k === 'enter' || k === ' ' || k === 'e')) raceStart();
+}
+function racePointer(x, y) {
+  if (RACE.state !== 'play') return false;
+  const p = DASH_PAUSE;
+  if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) { RACE.state = 'pause'; return true; }
+  raceSteer(x < W / 2 ? -1 : 1);
+  return true;
+}
+function raceSpawn() {
+  const R = RACE;
+  const lanes = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+  const count = (Math.random() < 0.35 && R.time > 15) ? 2 : 1;
+  for (let i = 0; i < count; i++) {
+    const lane = lanes[i], r = Math.random();
+    let o;
+    if (r < 0.55) o = { type: 'car', w: 40, h: 74, v: 120 + Math.random() * 100, color: ['#2a2a2a', '#eeeeee', '#5a0a14', '#1d2a3a'][Math.floor(Math.random() * 4)] };
+    else if (r < 0.8) o = { type: 'truck', w: 50, h: 110, v: 90 + Math.random() * 60, color: '#1b1f14' };
+    else o = { type: 'barrier', w: 70, h: 20, v: 0, color: '#ffffff' };
+    o.lane = lane; o.x = RACE_LANES[lane]; o.y = -100;
+    R.obs.push(o);
+  }
+  if (Math.random() < 0.6) {
+    const lane = lanes[Math.min(count, 3)];
+    for (let j = 0; j < 4; j++) R.coins.push({ x: RACE_LANES[lane], y: -60 - j * 46, got: false });
+  }
+}
+function raceDie() {
+  if (RACE.state !== 'play') return;
+  RACE.state = 'over'; RACE.shake = 1;
+  raceBurst(RACE.x, RACE_PY, 40, '#ff3344', 300, 0.9);
+  beep(300, 60, 0.6, 'sawtooth', 0.05);
+  const score = raceScore();
+  RACE.reward = RACE.coinsGot * 10 + Math.floor(score / 40);
+  RACE.newRecord = score > DATA.race.best;
+  if (RACE.newRecord) DATA.race.best = score;
+  if (score >= 1500 && !raceCarOwned('rare')) { DATA.race.owned.push('rare'); RACE.note = 'Открыта Gold Hare!'; }
+  if (!DATA.save) DATA.save = { level: 0, money: 0, maxLevel: 1 };
+  DATA.save.money += RACE.reward;
+  persist();
+}
+function updateRaceFx(dt) {
+  for (const p of RACE.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.95; p.vy *= 0.95; p.life -= dt; }
+  RACE.parts = RACE.parts.filter(p => p.life > 0);
+  RACE.shake = Math.max(0, RACE.shake - dt * 2);
+}
+function raceUpdate(dt) {
+  const R = RACE;
+  if (R.state !== 'play') { updateRaceFx(dt); return; }
+  R.time += dt;
+  R.nitroOn = (keys[' '] || keys.e || keys.arrowup) && R.nitro > 0;
+  if (R.nitroOn) R.nitro = Math.max(0, R.nitro - 35 * dt);
+  R.speed = Math.min(700, 300 + R.time * 5) + (R.nitroOn ? 200 : 0);
+  R.dist += R.speed * dt;
+  R.x += (RACE_LANES[R.lane] - R.x) * Math.min(1, dt * 12);
+  R.trail -= dt;
+  if (R.trail <= 0) {
+    R.trail = R.nitroOn ? 0.02 : 0.06;
+    raceBurst(R.x + (Math.random() - 0.5) * 30, RACE_PY + 40, 1, R.nitroOn ? '#00ffd0' : 'rgba(182,255,58,0.5)', 40, 0.3);
+  }
+  R.spawnT -= dt;
+  if (R.spawnT <= 0) { raceSpawn(); R.spawnT = Math.max(0.45, 1.1 - R.time * 0.01) * (0.8 + Math.random() * 0.4); }
+  for (const o of R.obs) o.y += (R.speed - o.v) * dt;
+  for (const c of R.coins) c.y += R.speed * dt;
+  R.obs = R.obs.filter(o => o.y < H + 120);
+  R.coins = R.coins.filter(c => c.y < H + 40);
+  for (const o of R.obs) {
+    if (Math.abs(o.x - R.x) < (o.w + 40) / 2 && Math.abs(o.y - RACE_PY) < (o.h + 70) / 2) { raceDie(); return; }
+  }
+  for (const c of R.coins) {
+    if (!c.got && Math.hypot(c.x - R.x, c.y - RACE_PY) < 28) {
+      c.got = true; R.coinsGot++; R.nitro = Math.min(100, R.nitro + 8);
+      raceBurst(c.x, c.y, 10, ACID, 140, 0.5);
+      beep(1200, 1600, 0.1, 'sine', 0.03);
+    }
+  }
+  updateRaceFx(dt);
+}
+
+function roundRectPath(x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+function polyPath(pts) {
+  g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]);
+  g.closePath();
+}
+function drawWheels(L, W, ww, wh, rim) {
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const cx = sx * (W / 2 + 1), cy = sy * L * 0.3;
+    g.fillStyle = '#060606'; g.fillRect(cx - ww / 2, cy - wh / 2, ww, wh);
+    g.fillStyle = rim; g.fillRect(cx - ww / 2 + 2, cy - wh / 2 + 3, ww - 4, 2);
+  }
+}
+// каждая модель рисуется своей формой: разная длина, ширина, кабина, фары и крыло
+function drawCar(x, y, id, t, sc) {
+  g.save(); g.translate(x, y); g.scale(sc, sc);
+  if (id === 'sport') {
+    drawWheels(74, 40, 8, 14, '#cfcfcf');
+    polyPath([[-14, -37], [14, -37], [20, -20], [20, 30], [14, 37], [-14, 37], [-20, 30], [-20, -20]]);
+    g.fillStyle = '#f2f2f2'; g.fill(); g.strokeStyle = '#999'; g.lineWidth = 1; g.stroke();
+    polyPath([[-13, -14], [13, -14], [10, 16], [-10, 16]]); g.fillStyle = '#0b1a10'; g.fill();
+    g.fillStyle = ACID; g.fillRect(-7, -37, 4, 74); g.fillRect(3, -37, 4, 74);
+    g.fillStyle = '#ffffff'; g.fillRect(-16, -36, 8, 3); g.fillRect(8, -36, 8, 3);
+    g.fillStyle = '#111'; g.fillRect(-16, 31, 32, 4);
+    g.fillStyle = '#ff3344'; g.fillRect(-16, 35, 6, 3); g.fillRect(10, 35, 6, 3);
+  } else if (id === 'super') {
+    drawWheels(84, 46, 12, 16, ACID);
+    polyPath([[0, -42], [16, -30], [23, -8], [23, 36], [15, 42], [-15, 42], [-23, 36], [-23, -8], [-16, -30]]);
+    g.fillStyle = '#050505'; g.fill(); g.strokeStyle = ACID; g.lineWidth = 1.5; g.stroke();
+    polyPath([[-10, -18], [10, -18], [8, 4], [-8, 4]]); g.fillStyle = '#0f2310'; g.fill();
+    g.fillStyle = '#000'; g.fillRect(-23, 2, 4, 16); g.fillRect(19, 2, 4, 16);
+    g.fillStyle = ACID; g.fillRect(-1, -40, 2, 78);
+    g.fillRect(-14, -34, 10, 2); g.fillRect(4, -34, 10, 2);
+    g.fillStyle = '#111'; g.fillRect(-22, 34, 44, 5); g.fillStyle = ACID; g.fillRect(-22, 34, 44, 1);
+    g.fillStyle = '#ff3344'; g.fillRect(-14, 40, 6, 2); g.fillRect(8, 40, 6, 2);
+  } else if (id === 'neon') {
+    g.fillStyle = 'rgba(0,255,208,0.25)'; g.beginPath(); g.ellipse(0, 0, 26, 46, 0, 0, Math.PI * 2); g.fill();
+    drawWheels(80, 38, 10, 14, '#00ffd0');
+    polyPath([[0, -40], [12, -26], [18, -6], [18, 34], [12, 40], [-12, 40], [-18, 34], [-18, -6], [-12, -26]]);
+    g.shadowBlur = 14; g.shadowColor = '#00ffd0';
+    g.fillStyle = '#06151a'; g.fill(); g.strokeStyle = '#00ffd0'; g.lineWidth = 1.5; g.stroke();
+    g.shadowBlur = 0;
+    g.fillStyle = '#02090c'; g.beginPath(); g.ellipse(0, -2, 8, 14, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.arc(0, -6, 3.5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#00ffd0'; g.fillRect(-1, -38, 2, 70);
+    g.shadowBlur = 10; g.shadowColor = '#00ffd0'; g.fillRect(-22, 31, 44, 4); g.shadowBlur = 0;
+    g.fillStyle = '#e8fffa'; g.fillRect(-8, -39, 4, 2); g.fillRect(4, -39, 4, 2);
+  } else if (id === 'rare') {
+    const gg = g.createLinearGradient(-22, 0, 22, 0);
+    gg.addColorStop(0, '#fff1a8'); gg.addColorStop(0.5, '#d4a72c'); gg.addColorStop(1, '#5a3f00');
+    drawWheels(72, 44, 9, 13, '#d4a72c');
+    g.shadowBlur = 16; g.shadowColor = '#ffd54a';
+    g.beginPath(); g.ellipse(0, 0, 22, 36, 0, 0, Math.PI * 2); g.fillStyle = gg; g.fill();
+    g.strokeStyle = '#fff1a8'; g.lineWidth = 1.5; g.stroke();
+    g.shadowBlur = 0;
+    for (const sx of [-1, 1]) { g.fillStyle = gg; g.beginPath(); g.ellipse(sx * 7, -30, 3, 8, sx * 0.15, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#0a0a0a'; g.beginPath(); g.ellipse(0, -6, 13, 16, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#000'; g.beginPath(); g.arc(0, -6, 6, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffd54a'; g.font = 'bold 9px Impact, sans-serif'; g.textAlign = 'center'; g.fillText('R', 0, -3); g.textAlign = 'left';
+    g.fillStyle = '#ffffff'; g.fillRect(-5, -36, 2, 72); g.fillRect(3, -36, 2, 72);
+    g.fillStyle = '#fff8d0'; g.beginPath(); g.arc(-12, -30, 3.5, 0, Math.PI * 2); g.arc(12, -30, 3.5, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ff3344'; g.fillRect(-12, 30, 8, 3); g.fillRect(4, 30, 8, 3);
+  } else {
+    // m144: компактный городской хэтчбек
+    drawWheels(56, 36, 7, 12, '#3a4a20');
+    roundRectPath(-18, -28, 36, 56, 9);
+    g.fillStyle = '#0c0c0c'; g.fill(); g.strokeStyle = ACID; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = ACID; g.fillRect(-2.5, -28, 5, 56);
+    roundRectPath(-13, -18, 26, 14, 4); g.fillStyle = '#0f2310'; g.fill();
+    roundRectPath(-12, 8, 24, 10, 3); g.fill();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.arc(-10, -27, 3, 0, Math.PI * 2); g.arc(10, -27, 3, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ff3344'; g.fillRect(-13, 26, 7, 3); g.fillRect(6, 26, 7, 3);
+    g.fillStyle = ACID; g.font = 'bold 7px Impact, sans-serif'; g.textAlign = 'center'; g.fillText('M144', 0, 1); g.textAlign = 'left';
+  }
+  g.restore();
+}
+function drawRaceObs(o) {
+  if (o.type === 'car') {
+    g.fillStyle = o.color; g.fillRect(o.x - 20, o.y - 37, 40, 74);
+    g.fillStyle = '#0c1a0c'; g.fillRect(o.x - 15, o.y - 26, 30, 14); g.fillRect(o.x - 15, o.y + 14, 30, 10);
+    g.fillStyle = '#ff3344'; g.fillRect(o.x - 17, o.y + 33, 8, 3); g.fillRect(o.x + 9, o.y + 33, 8, 3);
+  } else if (o.type === 'truck') {
+    g.fillStyle = o.color; g.fillRect(o.x - 25, o.y - 55, 50, 110);
+    g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(o.x - 22, o.y - 52, 44, 60);
+    g.fillStyle = '#ff3344'; g.fillRect(o.x - 22, o.y + 50, 8, 3); g.fillRect(o.x + 14, o.y + 50, 8, 3);
+  } else {
+    g.fillStyle = '#ffffff'; g.fillRect(o.x - 35, o.y - 10, 70, 20);
+    g.fillStyle = '#000';
+    for (let k = -2; k <= 2; k++) g.fillRect(o.x + k * 14 - 3, o.y - 10, 6, 20);
+  }
+}
+function drawRace(now) {
+  const t = now / 1000, R = RACE;
+  UI.rects = [];
+  g.save();
+  if (R.shake > 0 && DATA.settings.shake) g.translate((Math.random() - 0.5) * R.shake * 12, (Math.random() - 0.5) * R.shake * 12);
+  g.fillStyle = '#000'; g.fillRect(-20, -20, W + 40, H + 40);
+  for (const b of RACE_SIDE) {
+    const x = b.side ? 672 + (b.f * 200) : 8 + (b.f * 200);
+    const y = ((b.y + R.dist * 0.5) % (H + 200)) - 100;
+    g.fillStyle = '#0a0410'; g.fillRect(x, y, b.w, b.h);
+    if (b.f > 0.5) { g.fillStyle = 'rgba(182,255,58,0.35)'; g.fillRect(x + 6, y + 8, 6, 6); }
+  }
+  g.fillStyle = '#0b0d08'; g.fillRect(300, 0, 360, H);
+  g.fillStyle = 'rgba(182,255,58,0.35)';
+  for (let i = 1; i < 4; i++) {
+    const x = 300 + i * 90;
+    for (let y = -60 + (R.dist % 60); y < H; y += 60) g.fillRect(x - 2, y, 4, 30);
+  }
+  g.shadowBlur = 14; g.shadowColor = ACID; g.fillStyle = ACID;
+  g.fillRect(298, 0, 4, H); g.fillRect(658, 0, 4, H);
+  g.shadowBlur = 0;
+  for (const o of R.obs) drawRaceObs(o);
+  for (const c of R.coins) {
+    if (c.got) continue;
+    g.shadowBlur = 10; g.shadowColor = ACID; g.fillStyle = ACID;
+    g.beginPath(); g.arc(c.x, c.y, 9, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(c.x, c.y, 3, 0, Math.PI * 2); g.fill();
+  }
+  if (R.nitroOn) {
+    g.fillStyle = 'rgba(0,255,208,0.35)';
+    g.beginPath(); g.ellipse(R.x, RACE_PY + 46, 12, 22, 0, 0, Math.PI * 2); g.fill();
+  }
+  drawCar(R.x, RACE_PY, DATA.race.selected, t, 1);
+  for (const p of R.parts) {
+    g.globalAlpha = Math.max(0, p.life / p.max);
+    g.fillStyle = p.col; g.fillRect(p.x, p.y, 3, 3);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  g.textAlign = 'left'; g.fillStyle = ACID;
+  g.font = 'bold 22px Impact, "Arial Narrow", sans-serif';
+  g.fillText('СЧЁТ ' + raceScore(), 16, 36);
+  g.font = '16px sans-serif';
+  g.fillText('Монеты: ' + R.coinsGot + '   Рекорд: ' + Math.max(DATA.race.best, raceScore()), 16, 58);
+  g.font = 'bold 24px Impact, "Arial Narrow", sans-serif';
+  g.fillText(Math.round(R.speed / 3) + ' км/ч', 16, H - 52);
+  g.fillStyle = 'rgba(182,255,58,0.2)'; g.fillRect(16, H - 40, 200, 12);
+  g.fillStyle = R.nitroOn ? '#00ffd0' : ACID; g.fillRect(16, H - 40, 200 * (R.nitro / 100), 12);
+  g.font = '12px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.7)';
+  g.fillText('NITRO', 16, H - 46 + 0);
+  if (R.state === 'play') {
+    const p = DASH_PAUSE;
+    g.fillStyle = 'rgba(10,14,6,0.85)'; g.fillRect(p.x, p.y, p.w, p.h);
+    g.strokeStyle = ACID; g.strokeRect(p.x, p.y, p.w, p.h);
+    g.fillStyle = ACID; g.fillRect(p.x + 12, p.y + 8, 5, 16); g.fillRect(p.x + 23, p.y + 8, 5, 16);
+  }
+  g.textAlign = 'center'; g.font = '13px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.5)';
+  g.fillText('A/D или ←/→ — полоса · Пробел / E — Nitro · Esc — пауза', W / 2, H - 12);
+  g.textAlign = 'left';
+  if (R.state === 'pause') drawRacePause();
+  if (R.state === 'over') drawRaceOver();
+}
+function drawRacePause() {
+  g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 40px Impact, "Arial Narrow", sans-serif';
+  g.fillText('ПАУЗА', W / 2, 200);
+  UI.rects = [];
+  dashButton(W / 2 - 120, 250, 240, 46, 'Продолжить', () => { if (RACE.state === 'pause') RACE.state = 'play'; });
+  dashButton(W / 2 - 120, 310, 240, 46, 'В меню', raceExit);
+  g.textAlign = 'left';
+}
+function drawRaceOver() {
+  g.fillStyle = 'rgba(0,0,0,0.75)'; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.fillStyle = '#ff3344'; g.font = 'bold 44px Impact, "Arial Narrow", sans-serif';
+  g.fillText('АВАРИЯ', W / 2, 160);
+  g.fillStyle = ACID; g.font = '24px sans-serif';
+  g.fillText('Счёт: ' + raceScore() + ' · Монеты: ' + RACE.coinsGot, W / 2, 215);
+  g.fillText('Рекорд: ' + DATA.race.best + (RACE.newRecord ? ' — новый рекорд!' : ''), W / 2, 250);
+  g.fillText('Награда: $' + RACE.reward.toLocaleString('ru-RU'), W / 2, 285);
+  if (RACE.note) { g.font = '16px sans-serif'; g.fillText(RACE.note, W / 2, 312); }
+  UI.rects = [];
+  dashButton(W / 2 - 130, 330, 260, 46, 'Повторить (Enter)', raceStart);
+  dashButton(W / 2 - 130, 390, 260, 46, 'В меню', raceExit);
+  g.textAlign = 'left';
+}
+function drawRaceCars(t) {
+  drawList(t, 'ВЫБОР МАШИНЫ', raceCarItems(), 170, 50);
+  const idx = UI.sel < RACE_CARS.length ? UI.sel : Math.max(0, RACE_CARS.findIndex(c => c.id === DATA.race.selected));
+  const c = RACE_CARS[idx] || RACE_CARS[0];
+  const owned = raceCarOwned(c.id);
+  g.fillStyle = 'rgba(10,14,6,0.9)'; g.fillRect(700, 140, 230, 340);
+  g.strokeStyle = ACID; g.strokeRect(700, 140, 230, 340);
+  g.fillStyle = 'rgba(182,255,58,0.08)'; g.beginPath(); g.ellipse(815, 330, 90, 16, 0, 0, Math.PI * 2); g.fill();
+  drawCar(815, 262, c.id, t, 2.1);
+  g.textAlign = 'center'; g.fillStyle = ACID; g.font = 'bold 18px Impact, "Arial Narrow", sans-serif';
+  g.fillText(c.name, 815, 386);
+  g.font = '12px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+  g.fillText(c.desc + (owned ? '' : ' · ' + (c.need ? 'рекорд ' + c.need : '$' + c.cost.toLocaleString('ru-RU'))), 815, 402);
+  const labels = ['Скорость', 'Управление', 'Разгон'];
+  labels.forEach((lb, i) => {
+    const y = 420 + i * 18;
+    g.textAlign = 'left'; g.fillStyle = 'rgba(182,255,58,0.7)'; g.font = '12px sans-serif';
+    g.fillText(lb, 716, y + 10);
+    for (let k = 0; k < 10; k++) { g.fillStyle = k < c.stats[i] ? ACID : 'rgba(182,255,58,0.15)'; g.fillRect(810 + k * 10, y, 8, 10); }
+  });
+  if (RACE.note) { g.textAlign = 'center'; g.font = '14px sans-serif'; g.fillStyle = ACID; g.fillText(RACE.note, W / 2, 512); }
+  g.textAlign = 'left';
+}
+function drawRaceRec(t) {
+  drawBackdrop(t);
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 44px Impact, "Arial Narrow", sans-serif';
+  g.fillText('РЕКОРД M144 STREET RACE', W / 2, 180);
+  g.font = 'bold 96px Impact, "Arial Narrow", sans-serif';
+  g.shadowBlur = 24; g.shadowColor = ACID;
+  g.fillText(String(DATA.race.best), W / 2, 310);
+  g.shadowBlur = 0;
+  g.font = '16px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+  g.fillText('Enter / Esc — назад', W / 2, 380);
+  g.textAlign = 'left';
+}
+
+// ---------- меню ----------
+function drawBackdrop(t) {
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#1a0826'); bg.addColorStop(0.6, '#0a0410'); bg.addColorStop(1, '#000');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  for (const b of SKY) {
+    g.fillStyle = '#07040c'; g.fillRect(b.x, H - b.h, b.w, b.h);
+    for (let wy = H - b.h + 10; wy < H - 20; wy += 16) {
+      if (Math.sin(wy * 13.1 + b.x) > 0.2) {
+        g.fillStyle = 'rgba(182,255,58,' + (0.2 + 0.2 * Math.sin(t * 2 + wy)) + ')';
+        g.fillRect(b.x + 8, wy, 6, 6); g.fillRect(b.x + b.w - 14, wy, 6, 6);
+      }
+    }
+  }
+  drawRain(t);
+  drawVignette();
+}
+
+function drawMenu(t) {
+  drawBackdrop(t);
+  UI.rects = [];
+  g.textAlign = 'left';
+  g.shadowBlur = 24; g.shadowColor = ACID;
+  g.fillStyle = '#ffffff'; g.font = 'bold 78px Impact, "Arial Narrow", sans-serif';
+  g.fillText('M144ER', 60, 130);
+  g.fillStyle = ACID; g.fillText('LAB', 60, 205);
+  g.shadowBlur = 0;
+  g.font = 'italic 18px sans-serif'; g.fillStyle = 'rgba(255,255,255,0.85)';
+  g.fillText('PLAY. SOLVE. COLLECT.', 62, 236);
+
+  const items = menuItems();
+  items.forEach((it, i) => {
+    const x = 60, y = 246 + i * 44, w = 280, h = 38;
+    const off = it.on === false;
+    const sel = i === UI.sel && !off;
+    g.fillStyle = sel ? ACID : 'rgba(10,14,6,0.8)';
+    g.fillRect(x, y, w, h);
+    g.strokeStyle = off ? '#333' : ACID; g.lineWidth = 2; g.strokeRect(x, y, w, h); g.lineWidth = 1;
+    g.fillStyle = off ? '#555' : (sel ? '#000' : ACID);
+    g.font = 'bold 20px Impact, "Arial Narrow", sans-serif';
+    g.fillText(it.label, x + 14, y + 27);
+    if (!off) UI.rects.push({ x, y, w, h, fn: () => { UI.sel = i; activate(it, 1); } });
+  });
+
+  drawHero(720, 380, t, -1, false, 0, 3);
+
+  g.font = '12px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.5)';
+  g.fillText('↑↓ выбор · Enter — подтвердить · клик мышью тоже работает', 60, H - 14);
+  if (DATA.save) {
+    g.fillStyle = 'rgba(182,255,58,0.7)'; g.textAlign = 'right';
+    g.fillText('Сохранено: уровень ' + (DATA.save.level + 1) + ' · $' + DATA.save.money.toLocaleString('ru-RU'), W - 16, H - 14);
+    g.textAlign = 'left';
+  }
+}
+
+function drawSettings(t) {
+  drawBackdrop(t);
+  UI.rects = [];
+  g.fillStyle = 'rgba(0,0,0,0.78)'; g.fillRect(180, 60, 600, 420);
+  g.strokeStyle = ACID; g.strokeRect(180, 60, 600, 420);
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 34px Impact, "Arial Narrow", sans-serif';
+  g.fillText('НАСТРОЙКИ', W / 2, 110);
+
+  const items = settingsItems();
+  items.forEach((it, i) => {
+    const x = 220, y = 130 + i * 48, w = 520, h = 40;
+    const sel = i === UI.sel;
+    if (sel) { g.fillStyle = 'rgba(182,255,58,0.12)'; g.fillRect(x, y, w, h); g.strokeStyle = ACID; g.strokeRect(x, y, w, h); }
+    g.textAlign = 'left';
+    g.fillStyle = sel ? ACID : '#c9e89a';
+    g.font = 'bold 18px Impact, "Arial Narrow", sans-serif';
+    g.fillText(it.label, x + 14, y + 26);
+    g.textAlign = 'right';
+    if (it.kind === 'slider') {
+      const v = it.get();
+      for (let s = 0; s < 10; s++) {
+        g.fillStyle = s < v ? ACID : '#222';
+        g.fillRect(x + w - 180 + s * 16, y + 13, 12, 14);
+      }
+    } else if (it.kind === 'toggle') {
+      g.fillStyle = it.get() ? ACID : '#777';
+      g.fillText(it.get() ? 'Вкл' : 'Выкл', x + w - 14, y + 26);
+    } else if (it.kind === 'choice') {
+      g.fillStyle = ACID;
+      g.fillText(it.opts[it.get()], x + w - 14, y + 26);
+    }
+    UI.rects.push({ x, y, w, h, fn: () => { UI.sel = i; activate(it, 1); } });
+  });
+  g.textAlign = 'center'; g.font = '12px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.5)';
+  g.fillText('← → менять · Enter — подтвердить · Esc — назад', W / 2, 470);
+}
+
+function drawLevels(t) {
+  drawBackdrop(t);
+  UI.rects = [];
+  const maxL = DATA.save ? DATA.save.maxLevel : 0;
+  g.textAlign = 'center'; g.fillStyle = ACID;
+  g.font = 'bold 30px Impact, "Arial Narrow", sans-serif';
+  g.fillText('ВЫБОР УРОВНЯ', W / 2, 42);
+  const cell = 40, gap = 4, x0 = (W - (10 * (cell + gap) - gap)) / 2, y0 = 56;
+  for (let i = 0; i < LEVELS.length; i++) {
+    const cx = x0 + (i % 10) * (cell + gap), cy = y0 + Math.floor(i / 10) * (cell + gap);
+    const ok = i < maxL, cur = i === UI.cur;
+    g.fillStyle = cur ? ACID : (ok ? 'rgba(182,255,58,0.15)' : '#0b0b0b');
+    g.fillRect(cx, cy, cell, cell);
+    g.strokeStyle = ok ? ACID : '#333'; g.strokeRect(cx, cy, cell, cell);
+    g.fillStyle = cur ? '#000' : (ok ? ACID : '#444');
+    g.font = 'bold 14px Impact, "Arial Narrow", sans-serif';
+    g.fillText(ok ? String(i + 1) : '×', cx + cell / 2, cy + cell / 2 + 5);
+    if (ok) UI.rects.push({ x: cx, y: cy, w: cell, h: cell, fn: () => { UI.cur = i; pickLevel(i); } });
+  }
+  const L = LEVELS[UI.cur];
+  g.fillStyle = ACID; g.font = 'bold 16px Impact, "Arial Narrow", sans-serif';
+  g.fillText(UI.cur < maxL ? (UI.cur + 1) + '. ' + L.name : 'Уровень закрыт', W / 2, 514);
+  g.font = '13px sans-serif'; g.fillStyle = 'rgba(182,255,58,0.6)';
+  g.fillText(UI.cur < maxL ? 'Цель: ' + L.goal + ' · Enter — играть · Esc — назад' : 'Пройди предыдущие уровни', W / 2, 532);
+  g.textAlign = 'left';
+}
+
+function draw(now) {
+  const t = now / 1000;
+  if (UI.scene === 'arcade') drawList(t, 'МИНИ-ИГРЫ', arcadeItems());
+  else if (UI.scene === 'dashmenu') drawList(t, 'RABBIT DASH', dashMenuItems());
+  else if (UI.scene === 'dashrec') drawDashRec(t);
+  else if (UI.scene === 'dash') drawDash(now);
+  else if (UI.scene === 'racemenu') drawList(t, 'M144 STREET RACE', raceMenuItems());
+  else if (UI.scene === 'racecars') drawRaceCars(t);
+  else if (UI.scene === 'racerec') drawRaceRec(t);
+  else if (UI.scene === 'race') drawRace(now);
+  else if (UI.scene === 'brief') drawBrief(t);
+  else if (UI.scene === 'collection') drawCollection(t);
+  else if (UI.scene === 'menu') drawMenu(t);
+  else if (UI.scene === 'settings') drawSettings(t);
+  else if (UI.scene === 'levels') drawLevels(t);
+  else drawGame(now, t);
+}
+
+loadLevel(0);
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (UI.scene === 'game') update(dt);
+  if (UI.scene === 'dash') dashUpdate(dt);
+  if (UI.scene === 'race') raceUpdate(dt);
+  if (UI.scene === 'brief' && UI.brief) UI.brief.chars += dt * 45;
+  draw(now);
+  requestAnimationFrame(frame);
+}
+document.getElementById('rotOff').addEventListener('click', () => document.getElementById('rotate').classList.add('off'));
+cv.focus();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
